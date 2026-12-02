@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { User, Receipt, Banknote, Calculator, CreditCard, QrCode, AlertCircle, Building2 } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { boletoValueCents } from "@/lib/boleto";
-import { type SemJurosPrefill } from "@/lib/sem-juros";
+import { recalcularPrefill, type SemJurosPrefill } from "@/lib/sem-juros";
+import { useRetencaoEmpresa } from "@/features/sem-juros/useRetencaoEmpresa";
 import { mensagemErroSemJuros, type ComJurosPrefill } from "@/features/sem-juros";
 import { BoletoValidity } from "@/components/BoletoValidity";
 import { formatCurrency as formatBRL } from "@/lib/utils";
@@ -313,6 +314,27 @@ export default function NewCharge() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Empresa da cobrança (admin pode escolher outra) e a retenção máxima dela, que o gatilho usa no sem juros
+  const targetCompanyId = isAdmin && selectedCompanyId ? selectedCompanyId : profile?.company_id || null;
+  const { retencao: retencaoEmpresa } = useRetencaoEmpresa(targetCompanyId);
+
+  // Admin trocou a empresa depois de simular: refaz o prefill com a retenção da empresa escolhida (mesma dívida,
+  // à vista, PIX e parcela). Se a parcela deixou de existir, a simulação é descartada e precisa ser refeita.
+  useEffect(() => {
+    if (!semJuros || retencaoEmpresa === undefined) return;
+    const novo = recalcularPrefill(semJuros, retencaoEmpresa);
+    if (novo === semJuros) return;
+    if (novo) {
+      aplicarSemJuros(novo);
+      toast({ title: 'Simulação recalculada', description: 'A empresa selecionada tem outra retenção máxima; os valores foram atualizados.' });
+    } else {
+      setSemJuros(null);
+      toast({ title: 'Refaça a simulação', description: 'A empresa selecionada tem outra retenção máxima e a parcela escolhida não existe mais.', variant: 'destructive' });
+      setShowSimulatorModal(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [retencaoEmpresa]);
 
   // Usuário habilitado ao sem juros: cobrança com cartão só a partir da simulação
   const exigeSimulacao = semJurosHabilitado && !semJuros && !simulacao
@@ -1303,6 +1325,7 @@ export default function NewCharge() {
           onSemJurosContinue={aplicarSemJuros}
           onComJurosContinue={aplicarComJuros}
           obrigatorio={exigeSimulacao}
+          companyId={targetCompanyId}
         />
 
         {showCheckoutModal && checkoutData && (

@@ -75,6 +75,7 @@ Migração `20261128211704_sem_juros_por_empresa.sql` (já aplicada em produçã
 ex.: `MIDWAY`) e `companies.sem_juros_retencao_maxima` (0.30 a 0.35 da dívida; padrão 0.35). As funções `quitaplus-sj-*`
 escolhem a credencial pela empresa da cobrança (`sjCtxForCharge`). O gatilho grava `metadata.sem_juros.retencao_maxima`.
 `public-charge-modalidade` devolve `pixSemTaxa: true` para cobranças de Links em massa (`charges.batch_id`).
-Pendente: `src/lib/sem-juros.ts` ainda calcula a retenção com 35% fixo; para empresa com 0.30 e desconto acima de 30% a
-simulação diverge do gatilho (`sem_juros_valor_divergente`).
+O front lê a retenção da empresa (`useRetencaoEmpresa`, em `src/features/sem-juros/`) e passa `retencaoMaxima` a
+`calcularSemJuros`; o prefill guarda `retencaoMaxima` e `NewCharge` o recalcula (`recalcularPrefill`) se o admin trocar a
+empresa depois de simular.
 

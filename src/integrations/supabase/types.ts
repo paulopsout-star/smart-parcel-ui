@@ -409,6 +409,8 @@ export type Database = {
           is_active: boolean
           name: string
           phone: string | null
+          sem_juros_credencial: string | null
+          sem_juros_retencao_maxima: number
           updated_at: string
         }
         Insert: {
@@ -419,6 +421,8 @@ export type Database = {
           is_active?: boolean
           name: string
           phone?: string | null
+          sem_juros_credencial?: string | null
+          sem_juros_retencao_maxima?: number
           updated_at?: string
         }
         Update: {
@@ -429,6 +433,8 @@ export type Database = {
           is_active?: boolean
           name?: string
           phone?: string | null
+          sem_juros_credencial?: string | null
+          sem_juros_retencao_maxima?: number
           updated_at?: string
         }
         Relationships: []

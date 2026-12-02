@@ -17,6 +17,7 @@ import {
   type ResultadoSemJuros,
 } from '@/lib/sem-juros';
 import { useToast } from '@/hooks/use-toast';
+import { useRetencaoEmpresa } from '@/features/sem-juros/useRetencaoEmpresa';
 import { AlertCircle, ArrowRight, Check, CreditCard, Info, Tag } from 'lucide-react';
 import { formatarPct } from '@/lib/sem-juros';
 
@@ -167,10 +168,14 @@ interface SemJurosSimulatorProps {
    * "Continuar com juros" levando dívida, à vista, PIX e a parcela escolhida na simulação do Quita+.
    */
   onSelectComJuros?: (resultado: ResultadoSemJuros, parcelasSelecionadas: number | null) => void;
+  /** Empresa da cobrança (admin escolhendo outra empresa). Ausente → empresa do usuário logado. */
+  companyId?: string | null;
 }
 
-export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros }: SemJurosSimulatorProps) {
+export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros, companyId }: SemJurosSimulatorProps) {
   const { toast } = useToast();
+  // Retenção máxima da empresa: o gatilho do banco calcula com ela; o simulador precisa bater com o gatilho
+  const { retencao, carregando: carregandoRetencao } = useRetencaoEmpresa(companyId);
   const [dividaInput, setDividaInput] = useState('');
   const [aVistaInput, setAVistaInput] = useState('');
   const [combinarPix, setCombinarPix] = useState(false);
@@ -184,8 +189,9 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
       dividaCents: toCents(dividaInput),
       aVistaCents: toCents(aVistaInput),
       pixCents: combinarPix ? toCents(pixInput) : 0,
+      retencaoMaxima: retencao,
     }),
-    [dividaInput, aVistaInput, pixInput, combinarPix],
+    [dividaInput, aVistaInput, pixInput, combinarPix, retencao],
   );
 
   const camposPreenchidos = toCents(dividaInput) > 0 && toCents(aVistaInput) > 0;
@@ -198,10 +204,11 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
   const opcaoSelecionada = opcoesCartao.find((o) => o.parcelas === parcelasSelecionadas) ?? null;
   const pixCobreTudo = resultado.valido && resultado.elegivel && resultado.cartaoCents === 0;
   const semOpcaoCartao = resultado.valido && resultado.elegivel && resultado.cartaoCents > 0 && opcoesCartao.length === 0;
-  const podeContinuar = resultado.valido && resultado.elegivel && (!!opcaoSelecionada || pixCobreTudo);
+  const podeContinuar = resultado.valido && resultado.elegivel && (!!opcaoSelecionada || pixCobreTudo) && !carregandoRetencao;
   const totalComJurosCents = resultado.totalClienteCents + (opcaoSelecionada?.jurosCents ?? 0);
-  // Acima do desconto máximo retido (35%) a regra de repasse devolve parte ao cliente: muda só a apresentação
-  const repasseAoCliente = resultado.descontoPct > DESCONTO_MAXIMO_RETIDO + 1e-9;
+  // Acima da retenção máxima da empresa (35% por padrão) a regra de repasse devolve parte ao cliente: muda só a apresentação
+  const repasseAoCliente = resultado.descontoPct > resultado.retencaoMaxima + 1e-9;
+  const retencaoReduzida = resultado.retencaoMaxima < DESCONTO_MAXIMO_RETIDO - 1e-9;
 
   const onDivida = useCallback((v: string) => { setDividaInput(v); setParcelasSelecionadas(null); setParcelasComJuros(null); }, []);
   const onAVista = useCallback((v: string) => { setAVistaInput(v); setParcelasSelecionadas(null); setParcelasComJuros(null); }, []);
@@ -255,7 +262,13 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
           <CurrencyField id="sj-divida" label="Valor da dívida (R$)" value={dividaInput} onChange={onDivida} />
           <CurrencyField id="sj-avista" label="Valor negociado – boleto (R$)" value={aVistaInput} onChange={onAVista} />
         </div>
-        {/* Cenário A (até 35%): condição de parcelamento, sem valores de desconto. Cenário B (> 35%): economia efetiva pela regra de repasse. */}
+        {retencaoReduzida && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Info className="h-3.5 w-3.5" />
+            Esta empresa retém no máximo {formatarPct(resultado.retencaoMaxima, 0)} da dívida: acima disso o desconto vai para o cliente.
+          </p>
+        )}
+        {/* Cenário A (até a retenção máxima): condição de parcelamento, sem valores de desconto. Cenário B (acima): economia efetiva pela regra de repasse. */}
         {resultado.valido && resultado.elegivel && !repasseAoCliente && (
           <CondicaoCard resultado={resultado} opcao={opcaoSelecionada} />
         )}

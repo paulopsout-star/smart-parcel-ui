@@ -45,8 +45,20 @@ export const DESCONTO_MINIMO_FAIXA_SEM_JUROS = TABELA_SEM_JUROS[TABELA_SEM_JUROS
 export const DESCONTO_ALVO_12X = 0.30;
 export const PARCELAS_COM_JUROS = 12;
 
-/** Desconto máximo que a operação retém; o excedente volta para o cliente. */
+/** Desconto máximo que a operação retém (padrão); o excedente volta para o cliente. */
 export const DESCONTO_MAXIMO_RETIDO = 0.35;
+/** Menor retenção que uma empresa pode ter (companies.sem_juros_retencao_maxima vai de 0.30 a 0.35). */
+export const RETENCAO_MINIMA = 0.30;
+
+/**
+ * Retenção máxima da empresa (companies.sem_juros_retencao_maxima), limitada ao intervalo aceito pelo banco;
+ * nula/inválida → padrão 0.35. É o mesmo tratamento de public.sem_juros_regras(..., p_retencao_maxima).
+ */
+export function normalizarRetencao(valor?: number | null): number {
+  const v = Number(valor);
+  if (!Number.isFinite(v)) return DESCONTO_MAXIMO_RETIDO;
+  return Math.min(DESCONTO_MAXIMO_RETIDO, Math.max(RETENCAO_MINIMA, v));
+}
 
 /** Acima deste desconto começa o repasse ao cliente. */
 export const DESCONTO_INICIO_REPASSE = 0.30;
@@ -66,6 +78,8 @@ export interface EntradaSemJuros {
   aVistaCents: number;
   /** Quanto o cliente paga no PIX (pagamento combinado). Padrão 0. */
   pixCents?: number;
+  /** Retenção máxima da empresa da cobrança (0.30 a 0.35 da dívida). Padrão DESCONTO_MAXIMO_RETIDO. */
+  retencaoMaxima?: number;
 }
 
 export interface OpcaoParcela {
@@ -100,7 +114,9 @@ export interface ResultadoSemJuros {
   /** Valor do cartão na opção de 12x com juros (cartão + juros); 0 quando não existe essa opção. */
   cartao12xCents: number;
 
-  /** Fração do desconto retida pela operação (≤ 35%). */
+  /** Retenção máxima usada no cálculo (a da empresa; 0.35 por padrão). */
+  retencaoMaxima: number;
+  /** Fração do desconto retida pela operação (≤ retencaoMaxima). */
   descontoRetidoPct: number;
   descontoRetidoCents: number;
   /** Total que o cliente paga (PIX + cartão). */
@@ -137,12 +153,13 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
   const dividaCents = Math.round(entrada.dividaCents || 0);
   const aVistaCents = Math.round(entrada.aVistaCents || 0);
   const pixCents = Math.max(0, Math.round(entrada.pixCents || 0));
+  const retencaoMaxima = normalizarRetencao(entrada.retencaoMaxima);
 
   const vazio: ResultadoSemJuros = {
     valido: false,
     dividaCents, aVistaCents, descontoCents: 0, descontoPct: 0,
     elegivel: false, parcelasMaximas: 0, jurosCents: 0, cartao12xCents: 0,
-    descontoRetidoPct: 0, descontoRetidoCents: 0, totalClienteCents: 0, abatimentoCents: 0,
+    retencaoMaxima, descontoRetidoPct: 0, descontoRetidoCents: 0, totalClienteCents: 0, abatimentoCents: 0,
     pixCents, cartaoCents: 0, margemOperacaoCents: 0, opcoes: [], opcao12x: null,
   };
 
@@ -164,9 +181,9 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
   if (descontoPct <= DESCONTO_INICIO_REPASSE) {
     descontoRetidoCents = descontoCents; // cliente paga a dívida integral
   } else if (MODO_LIMITE_RETIDO === 'sobre_a_divida') {
-    descontoRetidoCents = Math.min(descontoCents, Math.round(dividaCents * DESCONTO_MAXIMO_RETIDO));
+    descontoRetidoCents = Math.min(descontoCents, Math.round(dividaCents * retencaoMaxima));
   } else {
-    descontoRetidoCents = Math.round(descontoCents * DESCONTO_MAXIMO_RETIDO);
+    descontoRetidoCents = Math.round(descontoCents * retencaoMaxima);
   }
   const descontoRetidoPct = descontoRetidoCents / dividaCents;
   const totalClienteCents = aVistaCents + descontoRetidoCents;
@@ -207,7 +224,7 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
     valido: true,
     dividaCents, aVistaCents, descontoCents, descontoPct,
     elegivel, parcelasMaximas, jurosCents, cartao12xCents,
-    descontoRetidoPct, descontoRetidoCents, totalClienteCents, abatimentoCents,
+    retencaoMaxima, descontoRetidoPct, descontoRetidoCents, totalClienteCents, abatimentoCents,
     pixCents, cartaoCents, margemOperacaoCents, opcoes, opcao12x,
   };
 }
@@ -234,6 +251,8 @@ export interface SemJurosPrefill {
   parcelasSelecionadas: number | null;
   /** true quando a escolha foi a opção de 12x com juros. */
   comJuros: boolean;
+  /** Retenção máxima da empresa usada no cálculo (0.30 a 0.35). Ausente em prefills antigos = 0.35. */
+  retencaoMaxima?: number;
 }
 
 export function montarPrefill(resultado: ResultadoSemJuros, opcao: OpcaoParcela | null): SemJurosPrefill {
@@ -250,5 +269,22 @@ export function montarPrefill(resultado: ResultadoSemJuros, opcao: OpcaoParcela 
     cartao12xCents: resultado.cartao12xCents,
     parcelasSelecionadas: opcao?.parcelas ?? null,
     comJuros: !!opcao?.comJuros,
+    retencaoMaxima: resultado.retencaoMaxima,
   };
+}
+
+/**
+ * Refaz o prefill com a retenção de outra empresa (admin trocou a empresa depois de simular). Mantém dívida,
+ * à vista, PIX e a parcela escolhida; devolve null se a parcela escolhida deixou de existir (parcela mínima).
+ * Sem mudança de retenção, devolve o próprio prefill.
+ */
+export function recalcularPrefill(prefill: SemJurosPrefill, retencaoMaxima: number): SemJurosPrefill | null {
+  const alvo = normalizarRetencao(retencaoMaxima);
+  if (Math.abs(normalizarRetencao(prefill.retencaoMaxima) - alvo) < 1e-9) return prefill;
+  const resultado = calcularSemJuros({ dividaCents: prefill.dividaCents, aVistaCents: prefill.aVistaCents, pixCents: prefill.pixCents, retencaoMaxima: alvo });
+  if (!resultado.valido || !resultado.elegivel) return null;
+  if (prefill.parcelasSelecionadas === null) return resultado.cartaoCents === 0 ? montarPrefill(resultado, null) : null;
+  const opcoes = resultado.opcao12x ? [...resultado.opcoes, resultado.opcao12x] : resultado.opcoes;
+  const opcao = opcoes.find((o) => o.parcelas === prefill.parcelasSelecionadas && !!o.comJuros === prefill.comJuros) ?? null;
+  return opcao ? montarPrefill(resultado, opcao) : null;
 }

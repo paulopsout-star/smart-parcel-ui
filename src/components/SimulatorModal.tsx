@@ -77,9 +77,11 @@ interface SimulatorModalProps {
   onComJurosContinue?: (dados: ComJurosPrefill) => void;
   /** Usuário habilitado ao sem juros precisa simular antes de criar a cobrança: abre na aba sem juros com aviso. */
   obrigatorio?: boolean;
+  /** Empresa da cobrança (admin escolhendo outra empresa); define a retenção máxima usada no sem juros. */
+  companyId?: string | null;
 }
 
-export function SimulatorModal({ open, onOpenChange, initialAmount, onSemJurosContinue, onComJurosContinue, obrigatorio = false }: SimulatorModalProps) {
+export function SimulatorModal({ open, onOpenChange, initialAmount, onSemJurosContinue, onComJurosContinue, obrigatorio = false, companyId }: SimulatorModalProps) {
   const navigate = useNavigate();
   const [pixInput, setPixInput] = useState('1.000,00');
   const [cardInput, setCardInput] = useState(
@@ -179,7 +181,7 @@ export function SimulatorModal({ open, onOpenChange, initialAmount, onSemJurosCo
         )}
 
         {activeTab === 'sem_juros' && (
-          <SemJurosSimulator compact onSelect={handleSemJurosContinue} onSelectComJuros={handleComJurosContinue} />
+          <SemJurosSimulator compact companyId={companyId} onSelect={handleSemJurosContinue} onSelectComJuros={handleComJurosContinue} />
         )}
 
         {activeTab === 'com_juros' && (
