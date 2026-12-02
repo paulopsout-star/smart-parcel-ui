@@ -68,3 +68,13 @@ Testes SQL: `docs/tests/README.md`. Reversão: `docs/rollback/20261107180000_sem
    (todas importam `_shared/quitaplus-sj.ts`).
 3. Front (Vercel). Antes do front, as funções novas continuam servindo as cobranças antigas sem mudança.
 4. Teste real pela bancada: autorização de 12x na tabela sem juros (ex.: R$ 240,00 em 12x) antes de liberar aos usuários.
+## Sem juros por empresa (28/11/2026, trazido ao repositório em 02/12/2026)
+
+Migração `20261128211704_sem_juros_por_empresa.sql` (já aplicada em produção): `companies.sem_juros_credencial`
+(perfil de credencial Quita+; secrets `QUITAPLUS_SEMJUROS_<PERFIL>_CLIENT_ID/_CLIENT_SECRET/_MERCHANT_ID/_CREDITOR_NAME`,
+ex.: `MIDWAY`) e `companies.sem_juros_retencao_maxima` (0.30 a 0.35 da dívida; padrão 0.35). As funções `quitaplus-sj-*`
+escolhem a credencial pela empresa da cobrança (`sjCtxForCharge`). O gatilho grava `metadata.sem_juros.retencao_maxima`.
+`public-charge-modalidade` devolve `pixSemTaxa: true` para cobranças de Links em massa (`charges.batch_id`).
+Pendente: `src/lib/sem-juros.ts` ainda calcula a retenção com 35% fixo; para empresa com 0.30 e desconto acima de 30% a
+simulação diverge do gatilho (`sem_juros_valor_divergente`).
+

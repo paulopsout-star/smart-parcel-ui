@@ -5,7 +5,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
  * public-charge-modalidade — diz ao checkout público qual é a modalidade de uma cobrança.
  *
  * Só lê o banco (sem Quita+). Entrada: GET ?id=<payment_link.id | charge.id> ou POST { id }.
- * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents, juros12x: { jurosCents, cartaoCents } | null } }.
+ * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents, juros12x: { jurosCents, cartaoCents } | null }, pixSemTaxa? }.
+ * pixSemTaxa = true só para cobranças de Links em massa (batch_id preenchido).
  * parcelasMaximas pode ser 0 (desconto entre 10% e 20%: só a opção de 12x com juros).
  * Para id desconhecido responde com_juros, que é o comportamento atual do checkout.
  *
@@ -34,10 +35,12 @@ Deno.serve(async (req) => {
     const { data: link } = await supabase.from("payment_links").select("charge_id").eq("id", id).maybeSingle();
     if (link?.charge_id) chargeId = link.charge_id;
 
-    const { data: charge } = await supabase.from("charges").select("id, modalidade, metadata").eq("id", chargeId).maybeSingle();
+    const { data: charge } = await supabase.from("charges").select("id, modalidade, metadata, batch_id").eq("id", chargeId).maybeSingle();
     if (!charge) return json({ modalidade: "com_juros", chargeId: null });
 
-    if (charge.modalidade !== "sem_juros") return json({ modalidade: "com_juros", chargeId: charge.id });
+    // Cobrança de Links em massa (Combinaí, batch_id preenchido): o PIX não tem taxa. Nas demais o campo não aparece.
+    const lote = charge.batch_id ? { pixSemTaxa: true } : {};
+    if (charge.modalidade !== "sem_juros") return json({ modalidade: "com_juros", chargeId: charge.id, ...lote });
 
     const sj = (charge.metadata?.sem_juros ?? {}) as Record<string, unknown>;
     const cartaoCents = Number(sj.cartao_cents) || 0;
@@ -51,6 +54,7 @@ Deno.serve(async (req) => {
         cartaoCents,
         juros12x: jurosCents > 0 && cartao12xCents === cartaoCents + jurosCents ? { jurosCents, cartaoCents: cartao12xCents } : null,
       },
+      ...lote,
     });
   } catch (e) {
     console.error("[public-charge-modalidade]", e);

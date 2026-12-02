@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
-import { corsHeaders, digits, json, loadSjCharge, sjAttachBankslip, sjCtx, sjToken } from "../_shared/quitaplus-sj.ts";
+import { corsHeaders, digits, json, loadSjCharge, sjAttachBankslip, sjCtxForCharge, sjToken } from "../_shared/quitaplus-sj.ts";
 
 /**
  * quitaplus-sj-link-boleto — vincula a linha digitável a uma pré-autorização SEM JUROS,
@@ -33,7 +33,7 @@ Deno.serve(async (req) => {
     if ("error" in loaded) return json({ success: false, error: loaded.error, code: loaded.code }, 200);
     const { charge } = loaded;
 
-    const ctx = sjCtx();
+    const ctx = await sjCtxForCharge(supabase, charge);
     if ("error" in ctx) return json({ success: false, error: "Modalidade sem juros indisponível", code: "sem_juros_config" }, 200);
 
     console.log("[quitaplus-sj-link-boleto]", { chargeId: charge.id, prePaymentKey, boletoLastDigits: linha.slice(-4) });

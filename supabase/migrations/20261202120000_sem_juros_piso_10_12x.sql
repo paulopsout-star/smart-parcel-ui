@@ -11,14 +11,17 @@
 -- O que muda aqui: sem_juros_regras() ganha a coluna juros_12x_cents (precisa de DROP: o tipo de retorno muda) e o
 -- gatilho aceita 12 parcelas quando há juros_12x_cents > 0, gravando juros_12x_cents e cartao_12x_cents no metadata.
 -- charges.amount continua sendo a dívida (total_cliente_cents): os juros entram só no valor autorizado no cartão.
--- Reversão: docs/rollback/20261202120000_sem_juros_piso_10_12x.down.sql (volta à versão de 20261107180000).
+-- Preserva o que 20261128211704 introduziu: retenção máxima por empresa (companies.sem_juros_retencao_maxima,
+-- assinatura (int, int, numeric) + atalho (int, int) com 0.35) e metadata.sem_juros.retencao_maxima.
+-- Reversão: docs/rollback/20261202120000_sem_juros_piso_10_12x.down.sql (volta à versão de 20261128211704).
 
 -- ---------------------------------------------------------------------------
 -- 1. Regras
 -- ---------------------------------------------------------------------------
 drop function if exists public.sem_juros_regras(integer, integer);
+drop function if exists public.sem_juros_regras(integer, integer, numeric);
 
-create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer)
+create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer, p_retencao_maxima numeric)
 returns table (
   elegivel              boolean,
   parcelas_maximas      integer,
@@ -35,6 +38,8 @@ declare
   v_desconto integer;
   v_pct      numeric;
   v_retido   integer;
+  -- retenção máxima da empresa (0.30 a 0.35 da dívida); fora do intervalo ou nula → 0.35
+  v_ret      numeric := least(greatest(coalesce(p_retencao_maxima, 0.35), 0.30), 0.35);
 begin
   if coalesce(p_divida_cents, 0) <= 0 or coalesce(p_a_vista_cents, 0) <= 0 or p_a_vista_cents > p_divida_cents then
     return query select false, 0, 0, 0::numeric, 0, 0, 0, 0;
@@ -55,11 +60,11 @@ begin
   -- piso da modalidade: 10%
   elegivel := v_pct + 1e-9 >= 0.10;
 
-  -- até 30%: retém tudo; acima: retém no máximo 35% da dívida (MODO_LIMITE_RETIDO = 'sobre_a_divida')
+  -- até 30%: retém tudo; acima: retém no máximo a retenção da empresa (padrão 35% da dívida; MODO_LIMITE_RETIDO = 'sobre_a_divida')
   if v_pct <= 0.30 then
     v_retido := v_desconto;
   else
-    v_retido := least(v_desconto, round(p_divida_cents * 0.35)::integer);
+    v_retido := least(v_desconto, round(p_divida_cents * v_ret)::integer);
   end if;
 
   -- 12x com juros: só quando a faixa não chega a 12x; juros = o que falta para 30% da dívida
@@ -74,6 +79,24 @@ begin
   abatimento_cents      := p_divida_cents - total_cliente_cents;
   return next;
 end;
+$$;
+grant execute on function public.sem_juros_regras(integer, integer, numeric) to anon, authenticated, service_role;
+
+-- Atalho com a retenção padrão (0.35): mesma assinatura usada pelos testes e por quem não conhece a empresa
+create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer)
+returns table (
+  elegivel              boolean,
+  parcelas_maximas      integer,
+  desconto_cents        integer,
+  desconto_pct          numeric,
+  desconto_retido_cents integer,
+  total_cliente_cents   integer,
+  abatimento_cents      integer,
+  juros_12x_cents       integer
+)
+language sql immutable
+as $$
+  select * from public.sem_juros_regras(p_divida_cents, p_a_vista_cents, 0.35::numeric)
 $$;
 grant execute on function public.sem_juros_regras(integer, integer) to anon, authenticated, service_role;
 
@@ -93,6 +116,7 @@ declare
   v_parcelas  integer;
   v_habilitado boolean;
   v_com_cartao boolean;
+  v_retencao  numeric;
 begin
   -- Fluxo atual: sem simulação sem juros → com_juros, sem nenhuma outra verificação.
   if tg_op = 'INSERT' and not (coalesce(new.metadata, '{}'::jsonb) ? 'sem_juros') then
@@ -127,8 +151,11 @@ begin
     raise exception 'Usuário não habilitado para a modalidade sem juros' using errcode = 'P0001', hint = 'sem_juros_nao_habilitado';
   end if;
 
+  -- Retenção máxima da empresa da cobrança (20261128211704); sem empresa → 0.35
+  select c.sem_juros_retencao_maxima into v_retencao from public.companies c where c.id = new.company_id;
+
   sj := new.metadata -> 'sem_juros';
-  select * into r from public.sem_juros_regras((sj->>'divida_cents')::integer, (sj->>'a_vista_cents')::integer);
+  select * into r from public.sem_juros_regras((sj->>'divida_cents')::integer, (sj->>'a_vista_cents')::integer, coalesce(v_retencao, 0.35));
   if not r.elegivel then
     raise exception 'Desconto do credor abaixo de 10%%: a cobrança deve seguir o fluxo com juros' using errcode = 'P0001', hint = 'sem_juros_nao_elegivel';
   end if;
@@ -178,6 +205,7 @@ begin
     'abatimento_cents',      r.abatimento_cents,
     'cartao_cents',          v_cartao,
     'parcelas_maximas',      r.parcelas_maximas,
+    'retencao_maxima',       coalesce(v_retencao, 0.35),
     'juros_12x_cents',       case when v_cartao_12x > 0 then r.juros_12x_cents else 0 end,
     'cartao_12x_cents',      v_cartao_12x,
     'validado_em',           to_jsonb(now())

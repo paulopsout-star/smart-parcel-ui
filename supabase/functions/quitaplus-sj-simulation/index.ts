@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
-import { corsHeaders, json, loadSjCharge, sjCardAmount, sjCondicoes, sjCtx, sjToken } from "../_shared/quitaplus-sj.ts";
+import { corsHeaders, json, loadSjCharge, sjCardAmount, sjCondicoes, sjCtxForCharge, sjToken } from "../_shared/quitaplus-sj.ts";
 
 /**
  * quitaplus-sj-simulation — condições de parcelamento SEM JUROS para uma cobrança.
@@ -28,7 +28,7 @@ Deno.serve(async (req) => {
     if ("error" in loaded) return json({ success: false, error: loaded.error, code: loaded.code }, 200);
     const { charge } = loaded;
 
-    const ctx = sjCtx();
+    const ctx = await sjCtxForCharge(supabase, charge);
     if ("error" in ctx) {
       console.error("[quitaplus-sj-simulation] contexto inválido:", ctx.error);
       return json({ success: false, error: "Modalidade sem juros indisponível", code: "sem_juros_config" }, 200);

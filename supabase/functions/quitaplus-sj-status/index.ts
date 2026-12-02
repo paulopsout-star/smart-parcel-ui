@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
-import { corsHeaders, json, loadSjCharge, quitaHeaders, sjCtx, sjStatusCodeMap, sjToken } from "../_shared/quitaplus-sj.ts";
+import { corsHeaders, json, loadSjCharge, quitaHeaders, sjCtxForCharge, sjStatusCodeMap, sjToken } from "../_shared/quitaplus-sj.ts";
 
 /**
  * quitaplus-sj-status — status de uma pré-autorização SEM JUROS, com a credencial sem juros.
@@ -20,7 +20,7 @@ Deno.serve(async (req) => {
     const loaded = await loadSjCharge(supabase, { prePaymentKey });
     if ("error" in loaded) return json({ success: false, error: loaded.error, code: loaded.code }, 200);
 
-    const ctx = sjCtx();
+    const ctx = await sjCtxForCharge(supabase, loaded.charge);
     if ("error" in ctx) return json({ success: false, error: "Modalidade sem juros indisponível", code: "sem_juros_config" }, 200);
 
     const token = await sjToken(ctx);

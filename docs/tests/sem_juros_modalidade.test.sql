@@ -188,3 +188,22 @@ select 'T20b admin nao habilitado ' || case when not public.sem_juros_habilitado
 select set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
 update public.app_settings set value='false'::jsonb where key='sem_juros_ativo';
 select 'T20c interruptor desligado ' || case when not public.sem_juros_habilitado() then 'OK' else 'FALHOU' end;
+
+-- 29. Retenção por empresa (20261128211704): empresa com 0.30 → acima de 30% retém só 30% da dívida
+reset role;
+update public.app_settings set value='true'::jsonb where key='sem_juros_ativo';
+insert into public.companies (id, name, sem_juros_retencao_maxima) values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Empresa 30', 0.30);
+select 'T29 regras 0.30 ' || case when concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents, r.juros_12x_cents) = 't,12,30000,90000,10000,0' then 'OK' else 'FALHOU ' || concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents, r.juros_12x_cents) end
+from public.sem_juros_regras(100000, 60000, 0.30) r;
+insert into public.charges (created_by, company_id, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 90000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":60000,"pix_cents":0}}')
+returning 'T29 empresa 0.30 ' || case when modalidade='sem_juros' and (metadata->'sem_juros'->>'retencao_maxima')::numeric=0.30 and (metadata->'sem_juros'->>'abatimento_cents')='10000' and (metadata->'sem_juros'->>'cartao_cents')='90000' then 'OK' else 'FALHOU ' || metadata::text end;
+
+-- 30. Mesma cobrança com o valor da retenção padrão (0.35 → total 95000) é recusada para a empresa 0.30
+do $$ begin
+  insert into public.charges (created_by, company_id, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 95000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":60000,"pix_cents":0}}');
+  raise notice 'T30 FALHOU: aceitou total com retenção 0.35 na empresa 0.30';
+exception when others then raise notice 'T30 OK: %', sqlerrm; end $$;
+
+-- 31. Sem empresa (company_id nulo) → retenção padrão 0.35 gravada no metadata
+insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 95000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":60000,"pix_cents":0}}')
+returning 'T31 retencao padrao ' || case when (metadata->'sem_juros'->>'retencao_maxima')::numeric=0.35 then 'OK' else 'FALHOU ' || metadata::text end;

@@ -1,5 +1,5 @@
 -- Reversão de 20261202120000_sem_juros_piso_10_12x.sql: volta sem_juros_regras() e o gatilho à versão
--- de 20261107180000 (piso 20%, sem opção de 12x com juros).
+-- de 20261128211704 (piso 20%, sem opção de 12x com juros, retenção por empresa mantida).
 --
 -- Caminho rápido antes disto: desligar o interruptor
 --   update public.app_settings set value = 'false'::jsonb, updated_at = now() where key = 'sem_juros_ativo';
@@ -8,8 +8,9 @@
 -- quitaplus-sj-* anteriores ignoram esses campos e voltam a oferecer só as parcelas da faixa.
 
 drop function if exists public.sem_juros_regras(integer, integer);
+drop function if exists public.sem_juros_regras(integer, integer, numeric);
 
-create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer)
+create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer, p_retencao_maxima numeric)
 returns table (
   elegivel              boolean,
   parcelas_maximas      integer,
@@ -25,6 +26,7 @@ declare
   v_desconto integer;
   v_pct      numeric;
   v_retido   integer;
+  v_ret      numeric := least(greatest(coalesce(p_retencao_maxima, 0.35), 0.30), 0.35);
 begin
   if coalesce(p_divida_cents, 0) <= 0 or coalesce(p_a_vista_cents, 0) <= 0 or p_a_vista_cents > p_divida_cents then
     return query select false, 0, 0, 0::numeric, 0, 0, 0;
@@ -41,11 +43,10 @@ begin
     when v_pct + 1e-9 >= 0.20 then 3
     else 0 end;
 
-  -- até 30%: retém tudo; acima: retém no máximo 35% da dívida (MODO_LIMITE_RETIDO = 'sobre_a_divida')
   if v_pct <= 0.30 then
     v_retido := v_desconto;
   else
-    v_retido := least(v_desconto, round(p_divida_cents * 0.35)::integer);
+    v_retido := least(v_desconto, round(p_divida_cents * v_ret)::integer);
   end if;
 
   elegivel              := parcelas_maximas > 0;
@@ -56,6 +57,22 @@ begin
   abatimento_cents      := p_divida_cents - total_cliente_cents;
   return next;
 end;
+$$;
+grant execute on function public.sem_juros_regras(integer, integer, numeric) to anon, authenticated, service_role;
+
+create function public.sem_juros_regras(p_divida_cents integer, p_a_vista_cents integer)
+returns table (
+  elegivel              boolean,
+  parcelas_maximas      integer,
+  desconto_cents        integer,
+  desconto_pct          numeric,
+  desconto_retido_cents integer,
+  total_cliente_cents   integer,
+  abatimento_cents      integer
+)
+language sql immutable
+as $$
+  select * from public.sem_juros_regras(p_divida_cents, p_a_vista_cents, 0.35::numeric)
 $$;
 grant execute on function public.sem_juros_regras(integer, integer) to anon, authenticated, service_role;
 
@@ -71,13 +88,10 @@ declare
   v_parcelas  integer;
   v_habilitado boolean;
   v_com_cartao boolean;
+  v_retencao  numeric;
 begin
-  -- Fluxo atual: sem simulação sem juros → com_juros, sem nenhuma outra verificação.
   if tg_op = 'INSERT' and not (coalesce(new.metadata, '{}'::jsonb) ? 'sem_juros') then
     new.modalidade := 'com_juros';
-
-    -- Simulação obrigatória: usuário habilitado, interruptor ligado e cobrança com cartão
-    -- precisa trazer o carimbo da simulação (metadata.simulacao) mesmo quando cai no fluxo com juros.
     v_com_cartao := new.payment_method in ('cartao', 'cartao_pix');
     if v_com_cartao and public.sem_juros_ativo() then
       select p.sem_juros_habilitado into v_habilitado from public.profiles p where p.id = new.created_by;
@@ -96,7 +110,6 @@ begin
     return new;
   end if;
 
-  -- INSERT com metadata.sem_juros: só vale com interruptor ligado e usuário habilitado
   if not public.sem_juros_ativo() then
     raise exception 'Modalidade sem juros desativada' using errcode = 'P0001', hint = 'sem_juros_desativado';
   end if;
@@ -105,8 +118,10 @@ begin
     raise exception 'Usuário não habilitado para a modalidade sem juros' using errcode = 'P0001', hint = 'sem_juros_nao_habilitado';
   end if;
 
+  select c.sem_juros_retencao_maxima into v_retencao from public.companies c where c.id = new.company_id;
+
   sj := new.metadata -> 'sem_juros';
-  select * into r from public.sem_juros_regras((sj->>'divida_cents')::integer, (sj->>'a_vista_cents')::integer);
+  select * into r from public.sem_juros_regras((sj->>'divida_cents')::integer, (sj->>'a_vista_cents')::integer, coalesce(v_retencao, 0.35));
   if not r.elegivel then
     raise exception 'Desconto do credor abaixo de 20%%: a cobrança deve seguir o fluxo com juros' using errcode = 'P0001', hint = 'sem_juros_nao_elegivel';
   end if;
@@ -117,7 +132,6 @@ begin
     raise exception 'PIX maior que o total do cliente' using errcode = 'P0001';
   end if;
 
-  -- Valores da cobrança têm que ser os da regra, não os informados pela tela
   if new.amount <> r.total_cliente_cents then
     raise exception 'Valor da cobrança (%) difere do total sem juros calculado (%)', new.amount, r.total_cliente_cents using errcode = 'P0001', hint = 'sem_juros_valor_divergente';
   end if;
@@ -128,7 +142,6 @@ begin
     raise exception 'Simulação com PIX exige pagamento combinado' using errcode = 'P0001';
   end if;
 
-  -- Parcelas: dentro da faixa e com mínimo de R$ 20,00
   v_parcelas := coalesce(new.installments, 1);
   if v_cartao > 0 then
     if v_parcelas < 1 or v_parcelas > r.parcelas_maximas then
@@ -139,7 +152,6 @@ begin
     end if;
   end if;
 
-  -- Normaliza o que a tela gravou com o cálculo do servidor (fonte da verdade)
   new.metadata := jsonb_set(new.metadata, '{sem_juros}', sj || jsonb_build_object(
     'desconto_cents',        r.desconto_cents,
     'desconto_pct',          round(r.desconto_pct, 6),
@@ -148,11 +160,13 @@ begin
     'abatimento_cents',      r.abatimento_cents,
     'cartao_cents',          v_cartao,
     'parcelas_maximas',      r.parcelas_maximas,
+    'retencao_maxima',       coalesce(v_retencao, 0.35),
     'validado_em',           to_jsonb(now())
   ));
   new.modalidade     := 'sem_juros';
-  new.fee_percentage := 0;   -- sem taxa de PIX nesta modalidade
+  new.fee_percentage := 0;
   new.fee_amount     := 0;
   return new;
 end;
 $$;
+

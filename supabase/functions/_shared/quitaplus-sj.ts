@@ -14,6 +14,8 @@
  *   QUITAPLUS_SEMJUROS_MERCHANT_ID        (opcional; padrão SJ_MERCHANT_DEFAULT)
  *   QUITAPLUS_SEMJUROS_CREDITOR_NAME      (opcional; padrão QUITA_MAIS_CREDITOR_NAME)
  *   QUITAPLUS_BASE_URL                    (mesmo gateway do fluxo atual)
+ *   QUITAPLUS_SEMJUROS_<PERFIL>_CLIENT_ID / _CLIENT_SECRET / _MERCHANT_ID / _CREDITOR_NAME
+ *     credencial por empresa (companies.sem_juros_credencial = <PERFIL>, ex.: MIDWAY) — ver sjCtx(perfil).
  */
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 
@@ -42,15 +44,27 @@ export interface SjCtx {
   baseUrl: string;
 }
 
-/** Contexto fixo da modalidade. Nada vem do cliente. */
-export function sjCtx(): SjCtx | { error: string } {
-  const clientId = Deno.env.get("QUITAPLUS_SEMJUROS_CLIENT_ID") || "";
-  const clientSecret = Deno.env.get("QUITAPLUS_SEMJUROS_CLIENT_SECRET") || "";
-  if (!clientId || !clientSecret) return { error: "Secrets QUITAPLUS_SEMJUROS_CLIENT_ID/_SECRET ausentes" };
+/**
+ * Contexto da modalidade. Nada vem do cliente.
+ *
+ * `perfil` = companies.sem_juros_credencial da empresa da cobrança:
+ *   - null/vazio → credencial padrão (QUITAPLUS_SEMJUROS_CLIENT_ID / _SECRET / _MERCHANT_ID);
+ *   - 'MIDWAY'   → QUITAPLUS_SEMJUROS_MIDWAY_CLIENT_ID / _CLIENT_SECRET / _MERCHANT_ID (/ _CREDITOR_NAME).
+ * Perfil sem secrets configurados é erro (nunca cai na credencial padrão, que é de outro lojista).
+ */
+export function sjCtx(perfil?: string | null): SjCtx | { error: string } {
+  const p = (perfil || "").trim().toUpperCase();
+  if (p && !/^[A-Z0-9_]{1,30}$/.test(p)) return { error: `Perfil de credencial sem juros inválido: ${p}` };
+  const prefix = p ? `QUITAPLUS_SEMJUROS_${p}_` : "QUITAPLUS_SEMJUROS_";
+
+  const clientId = Deno.env.get(`${prefix}CLIENT_ID`) || "";
+  const clientSecret = Deno.env.get(`${prefix}CLIENT_SECRET`) || "";
+  if (!clientId || !clientSecret) return { error: `Secrets ${prefix}CLIENT_ID/_CLIENT_SECRET ausentes` };
   if (clientId === (Deno.env.get("QUITAPLUS_CLIENT_ID") || "")) {
-    return { error: "QUITAPLUS_SEMJUROS_CLIENT_ID é igual à credencial atual: a modalidade sem juros exige a credencial nova" };
+    return { error: `${prefix}CLIENT_ID é igual à credencial atual: a modalidade sem juros exige a credencial nova` };
   }
-  const merchantId = digits(Deno.env.get("QUITAPLUS_SEMJUROS_MERCHANT_ID")) || SJ_MERCHANT_DEFAULT;
+  const merchantId = digits(Deno.env.get(`${prefix}MERCHANT_ID`)) || (p ? "" : SJ_MERCHANT_DEFAULT);
+  if (!merchantId) return { error: `Secret ${prefix}MERCHANT_ID ausente` };
   if (merchantId === digits(Deno.env.get("QUITA_MAIS_MERCHANT_ID"))) {
     return { error: "Lojista sem juros igual ao lojista do fluxo atual" };
   }
@@ -59,9 +73,17 @@ export function sjCtx(): SjCtx | { error: string } {
     clientSecret,
     merchantId,
     creditorDocument: merchantId, // combinação comprovada: credor = lojista sem juros
-    creditorName: Deno.env.get("QUITAPLUS_SEMJUROS_CREDITOR_NAME") || Deno.env.get("QUITA_MAIS_CREDITOR_NAME") || "",
+    creditorName: Deno.env.get(`${prefix}CREDITOR_NAME`) || Deno.env.get("QUITAPLUS_SEMJUROS_CREDITOR_NAME") || Deno.env.get("QUITA_MAIS_CREDITOR_NAME") || "",
     baseUrl: (Deno.env.get("QUITAPLUS_BASE_URL") || "https://pay-gt.autonegocie.com").replace(/\/$/, ""),
   };
+}
+
+/** Contexto conforme a empresa da cobrança (companies.sem_juros_credencial). */
+export async function sjCtxForCharge(supabase: SupabaseClient, charge: { company_id: string }): Promise<SjCtx | { error: string }> {
+  const { data, error } = await supabase
+    .from("companies").select("sem_juros_credencial").eq("id", charge.company_id).maybeSingle();
+  if (error) return { error: `Falha ao ler a empresa da cobrança: ${error.message}` };
+  return sjCtx((data as { sem_juros_credencial?: string | null } | null)?.sem_juros_credencial ?? null);
 }
 
 // Cache de token por isolate

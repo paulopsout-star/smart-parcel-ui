@@ -2,7 +2,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 import {
   corsHeaders, digits, extractUserFriendlyMessage, json, loadSjCharge, quitaHeaders,
-  registrarUsoSj, sjCardAmount, sjCondicoes, sjCtx, sjJuros12x, sjMaxInstallments, SJ_MAX_PARCELAS, SJ_PARCELA_MINIMA_CENTS, sjToken,
+  registrarUsoSj, sjCardAmount, sjCondicoes, sjCtxForCharge, sjJuros12x, sjMaxInstallments, SJ_MAX_PARCELAS, SJ_PARCELA_MINIMA_CENTS, sjToken,
 } from "../_shared/quitaplus-sj.ts";
 
 /**
@@ -44,7 +44,7 @@ Deno.serve(async (req) => {
     const { charge } = loaded;
     const paymentLinkId = String(requestData?.paymentLinkId || "");
 
-    const ctx = sjCtx();
+    const ctx = await sjCtxForCharge(supabase, charge);
     if ("error" in ctx) {
       console.error("[quitaplus-sj-prepayment] contexto inválido:", ctx.error);
       return json({ success: false, error: "sem_juros_config", userMessage: "Pagamento sem juros indisponível no momento." }, 200);

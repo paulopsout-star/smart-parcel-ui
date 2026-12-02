@@ -2,7 +2,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 import { cancelarCobranca, emitirCobranca, enderecoPadrao, interConfig, recuperarCobranca, vencimentoPadrao, waitUntilIssued } from "../_shared/inter.ts";
 import type { InterCobranca, InterPagador } from "../_shared/inter.ts";
-import { corsHeaders, json, loadSjCharge, quitaHeaders, sjAttachBankslip, sjCardAmount, sjCtx, sjToken } from "../_shared/quitaplus-sj.ts";
+import { corsHeaders, json, loadSjCharge, quitaHeaders, sjAttachBankslip, sjCardAmount, sjCtxForCharge, sjToken } from "../_shared/quitaplus-sj.ts";
 
 /**
  * quitaplus-sj-boleto-inter — emite no Inter o boleto com o VALOR DO CARTÃO e vincula à
@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
     if (!["cartao", "cartao_pix"].includes(charge.payment_method)) return fail("Tipo de pagamento inválido", "A cobrança não tem cartão");
     if (!charge.pre_payment_key) return fail("Cartão não autorizado", "O cartão precisa estar pré-autorizado");
 
-    const ctx = sjCtx();
+    const ctx = await sjCtxForCharge(supabase, charge);
     if ("error" in ctx) return fail("sem_juros_config", ctx.error);
 
     let cfg: ReturnType<typeof interConfig>;
