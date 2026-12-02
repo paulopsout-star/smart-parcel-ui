@@ -30,7 +30,9 @@ interface CheckoutOptionCardProps {
     totalCents: number;
     installmentValueCents: number;
   } | null;
-  installmentConditions?: { installments: number; totalAmount: number; installmentAmount: number }[];
+  installmentConditions?: { installments: number; totalAmount: number; installmentAmount: number; comJuros?: boolean }[];
+  /** Modalidade sem juros: rotula cada parcela como "sem juros" ou "com juros" (12x). */
+  rotularJuros?: boolean;
 }
 
 export const CheckoutOptionCard: React.FC<CheckoutOptionCardProps> = ({
@@ -41,7 +43,8 @@ export const CheckoutOptionCard: React.FC<CheckoutOptionCardProps> = ({
   customResult,
   onSelectInstallmentsChange,
   selectResult,
-  installmentConditions
+  installmentConditions,
+  rotularJuros = false,
 }) => {
   const [localAmount, setLocalAmount] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -128,7 +131,7 @@ export const CheckoutOptionCard: React.FC<CheckoutOptionCardProps> = ({
               <SelectContent className="bg-background border-border z-50">
                 {installmentConditions?.map(condition => (
                   <SelectItem key={condition.installments} value={String(condition.installments)}>
-                    {condition.installments}x de {formatCurrency(condition.installmentAmount)} (Total: {formatCurrency(condition.totalAmount)})
+                    {condition.installments}x de {formatCurrency(condition.installmentAmount)}{rotularJuros && condition.installments > 1 ? (condition.comJuros ? ' com juros' : ' sem juros') : ''} (Total: {formatCurrency(condition.totalAmount)})
                   </SelectItem>
                 ))}
               </SelectContent>

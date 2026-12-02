@@ -128,7 +128,7 @@ interface Charge {
 
 // ChargeFilters is now imported from the hook
 import { useChargesQuery, DEFAULT_FILTERS, PAGE_SIZE, deduplicateSplits, CHARGES_SELECT, CHARGE_SITUATIONS, CHARGE_STATUSES, PARTIAL_STATUS_FILTER } from '@/hooks/useChargesQuery';
-import { fnPorModalidade, lerSemJuros, type SemJurosMetadata } from '@/features/sem-juros';
+import { fnPorModalidade, lerSemJuros, lerUsoQuitaplusSj, type SemJurosMetadata } from '@/features/sem-juros';
 import { SemJurosBadge, SemJurosResumoAdmin } from '@/features/sem-juros/SemJurosResumoAdmin';
 import type { ChargeFilters } from '@/hooks/useChargesQuery';
 
@@ -543,7 +543,7 @@ const PaymentMethodsSummary = ({ charge, isAdmin }: { charge: Charge; isAdmin: b
               {isAdmin && semJuros && (
                 <div className="flex justify-between text-emerald-700">
                   <span>Juros {cardSplit?.installments && cardSplit.installments > 1 ? `(${cardSplit.installments}x)` : ''}:</span>
-                  <span>R$ 0,00 (sem juros)</span>
+                  <span>{cardFee > 0 ? `+ ${formatCurrency(cardFee)} (12x com juros)` : 'R$ 0,00 (sem juros)'}</span>
                 </div>
               )}
               <div className="border-t border-blue-500/10 pt-1.5 mt-1.5">
@@ -559,7 +559,7 @@ const PaymentMethodsSummary = ({ charge, isAdmin }: { charge: Charge; isAdmin: b
 
       {/* Sem juros: a "taxa" da modalidade é o desconto retido do credor (só admin) */}
       {isAdmin && semJuros && (
-        <SemJurosResumoAdmin dados={semJuros} parcelas={cardSplit?.installments ?? charge.installments ?? null} />
+        <SemJurosResumoAdmin dados={semJuros} parcelas={cardSplit?.installments ?? charge.installments ?? null} uso={lerUsoQuitaplusSj(charge.metadata)} />
       )}
 
       {/* Total Geral - só somar o que foi efetivamente pago */}

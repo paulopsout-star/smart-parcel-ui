@@ -35,7 +35,7 @@ export function CombinedCheckoutSummary({
   const cardCents = initialCardCents;
   const [cardInstallments, setCardInstallments] = useState(1);
 
-  // Modalidade decidida pelo servidor: sem_juros usa quitaplus-sj-simulation (parcelas da faixa, acréscimo zero) e PIX sem taxa
+  // Modalidade decidida pelo servidor: sem_juros usa quitaplus-sj-simulation (parcelas da faixa sem juros e, se houver, 12x com juros) e PIX sem taxa
   const { modalidade, data: simulationData, isLoading: isSimulating, error: simulationError } = useModalidadeSimulation(
     paymentLinkId || chargeId,
     cardCents > 0 ? cardCents : null,
@@ -77,6 +77,14 @@ export function CombinedCheckoutSummary({
       setCardInstallments(Math.max(1, maxInstallments));
     }
   }, [maxInstallments, cardInstallments]);
+
+  // Sem juros entre 10% e 20%: só existe a condição de 12x (não há 1x). Se a parcela atual não está entre as
+  // condições devolvidas, assume a primeira disponível para o resumo e o botão refletirem uma opção válida.
+  useEffect(() => {
+    if (installmentConditions.length > 0 && !installmentConditions.some((c) => c.installments === cardInstallments)) {
+      setCardInstallments(installmentConditions[0].installments);
+    }
+  }, [installmentConditions, cardInstallments]);
 
   return (
     <div className="min-h-screen bg-muted flex items-center justify-center p-4">
@@ -133,6 +141,7 @@ export function CombinedCheckoutSummary({
                           installmentConditions.map((condition) => (
                             <SelectItem key={condition.installments} value={condition.installments.toString()}>
                               {condition.installments}x de {formatCurrency(condition.installmentAmount)}
+                              {semJuros && condition.installments > 1 ? (condition.comJuros ? ' com juros' : ' sem juros') : ''}
                               {condition.installments === 1 ? ' (à vista)' : ` (Total: ${formatCurrency(condition.totalAmount)})`}
                             </SelectItem>
                           ))

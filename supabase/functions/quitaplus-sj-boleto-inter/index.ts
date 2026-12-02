@@ -59,15 +59,19 @@ Deno.serve(async (req) => {
 
     const { data: cardSplit } = await supabase
       .from("payment_splits")
-      .select("id, status, amount_cents, pre_payment_key")
+      .select("id, status, amount_cents, display_amount_cents, pre_payment_key")
       .eq("charge_id", charge.id).eq("method", "credit_card").neq("status", "cancelled")
       .order("created_at", { ascending: false }).limit(1).maybeSingle();
 
-    // Valor do boleto = valor do cartão (igual à pré-autorização). Sem split (fluxo só-cartão sem link), usa a cobrança.
-    const amountCents: number = Number(cardSplit?.amount_cents) || sjCardAmount(charge);
-    if (!amountCents || amountCents < 250) return fail("Valor inválido", "O Inter exige valor mínimo de R$ 2,50");
-
     const meta = (charge.metadata && typeof charge.metadata === "object") ? charge.metadata as Record<string, unknown> : {};
+
+    // Valor do boleto = valor AUTORIZADO no Quita+ (metadata.quitaplus_sj.valor_cents desta pré-autorização): na
+    // opção de 12x com juros ele inclui os juros (cartão + juros). Sem esse registro, usa o split do cartão (total com
+    // juros se houver) e, por fim, o valor do cartão da cobrança (fluxo só-cartão sem link).
+    const uso = (meta.quitaplus_sj && typeof meta.quitaplus_sj === "object") ? meta.quitaplus_sj as Record<string, unknown> : null;
+    const autorizadoCents = uso && uso.pre_payment_key === charge.pre_payment_key ? Math.round(Number(uso.valor_cents) || 0) : 0;
+    const amountCents: number = autorizadoCents || Number(cardSplit?.display_amount_cents) || Number(cardSplit?.amount_cents) || sjCardAmount(charge);
+    if (!amountCents || amountCents < 250) return fail("Valor inválido", "O Inter exige valor mínimo de R$ 2,50");
     const existing = meta.inter_cobranca as Record<string, unknown> | undefined;
     if (existing && existing.pre_payment_key === charge.pre_payment_key && existing.linhaDigitavel && existing.linked_at) {
       return fail("ja_emitido", "Já existe boleto do Inter vinculado a este pré-pagamento", { inter_cobranca: existing });

@@ -4,15 +4,22 @@
 insert into public.user_roles values ('11111111-1111-1111-1111-111111111111','admin'), ('22222222-2222-2222-2222-222222222222','operador'), ('33333333-3333-3333-3333-333333333333','operador');
 insert into public.profiles (id, full_name) values ('11111111-1111-1111-1111-111111111111','Admin'), ('22222222-2222-2222-2222-222222222222','Operador habilitado'), ('33333333-3333-3333-3333-333333333333','Operador comum');
 
--- 1. Regras SQL x TS (valores esperados do TypeScript)
-select 'T01 regras ' || case when (select string_agg(concat_ws(',', elegivel, parcelas_maximas, desconto_cents, desconto_retido_cents, total_cliente_cents, abatimento_cents), ';' order by d) 
-  from (values (100000,80000),(100000,75000),(100000,73000),(100000,70000),(100000,65000),(100000,60000),(100000,81000),(333333,233333)) v(d,a), lateral public.sem_juros_regras(v.d, v.a))
-  = 'true,3,20000,20000,100000,0;true,6,25000,25000,100000,0;true,9,27000,27000,100000,0;true,12,30000,30000,100000,0;true,12,35000,35000,100000,0;true,12,40000,35000,95000,5000;false,0,19000,19000,100000,0;true,12,100000,100000,333333,0'
-  then 'OK' else 'FALHOU: ' || (select string_agg(concat_ws(',', elegivel, parcelas_maximas, desconto_cents, desconto_retido_cents, total_cliente_cents, abatimento_cents), ';' order by d) from (values (100000,80000),(100000,75000),(100000,73000),(100000,70000),(100000,65000),(100000,60000),(100000,81000),(333333,233333)) v(d,a), lateral public.sem_juros_regras(v.d, v.a)) end;
-
--- Nota: a ordem do string_agg acima é por d (empate em 100000) — verificação robusta abaixo por caso
-select 'T01b caso ' || d || '/' || a || ' ' || case when concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents) = esperado then 'OK' else 'FALHOU ' || concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents) end
-from (values (100000,80000,'true,3,20000,100000,0'),(100000,75000,'true,6,25000,100000,0'),(100000,73000,'true,9,27000,100000,0'),(100000,70000,'true,12,30000,100000,0'),(100000,65000,'true,12,35000,100000,0'),(100000,60000,'true,12,35000,95000,5000'),(100000,81000,'false,0,19000,100000,0'),(333333,233333,'true,12,100000,333333,0')) v(d,a,esperado), lateral public.sem_juros_regras(v.d, v.a) r;
+-- 1. Regras SQL x TS (valores esperados do TypeScript: elegivel, parcelas_maximas, desconto_retido, total_cliente, abatimento, juros_12x)
+--    piso 10% (dez/2026): 81000 (19%) e 90000 (10%) agora elegíveis só com 12x com juros; 91000 (9%) fora.
+select 'T01 caso ' || d || '/' || a || ' ' || case when concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents, r.juros_12x_cents) = esperado then 'OK' else 'FALHOU ' || concat_ws(',', r.elegivel, r.parcelas_maximas, r.desconto_retido_cents, r.total_cliente_cents, r.abatimento_cents, r.juros_12x_cents) end
+from (values
+  (100000,80000,'t,3,20000,100000,0,10000'),
+  (100000,75000,'t,6,25000,100000,0,5000'),
+  (100000,73000,'t,9,27000,100000,0,3000'),
+  (100000,70000,'t,12,30000,100000,0,0'),
+  (100000,65000,'t,12,35000,100000,0,0'),
+  (100000,60000,'t,12,35000,95000,5000,0'),
+  (100000,81000,'t,0,19000,100000,0,11000'),
+  (100000,90000,'t,0,10000,100000,0,20000'),
+  (100000,91000,'f,0,9000,100000,0,0'),
+  (333333,233333,'t,12,100000,333333,0,0'),
+  (333333,266667,'t,0,66666,333333,0,33334')
+) v(d,a,esperado), lateral public.sem_juros_regras(v.d, v.a) r;
 
 -- 2. Interruptor desligado: cobrança comum passa, com_juros
 insert into public.charges (created_by, amount, payment_method, installments) values ('33333333-3333-3333-3333-333333333333', 10000, 'cartao', 3) returning 'T02 com_juros ' || case when modalidade='com_juros' then 'OK' else 'FALHOU' end;
@@ -21,7 +28,7 @@ insert into public.charges (created_by, amount, payment_method, installments) va
 do $$ begin
   insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 3, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":80000,"pix_cents":0}}');
   raise notice 'T03 FALHOU: aceitou com interruptor desligado';
-exception when others then raise notice 'T03 OK (%): %', sqlerrm, ; end $$;
+exception when others then raise notice 'T03 OK: %', sqlerrm; end $$;
 
 -- liga o interruptor (como service role: auth.uid() nulo)
 update public.app_settings set value='true'::jsonb where key='sem_juros_ativo';
@@ -68,11 +75,45 @@ do $$ begin
   raise notice 'T11 FALHOU: aceitou split divergente';
 exception when others then raise notice 'T11 OK: %', sqlerrm; end $$;
 
--- 11. Desconto < 20% com metadata sem_juros → recusado
+-- 11. Desconto < 10% com metadata sem_juros → recusado
 do $$ begin
-  insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 1, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":81000,"pix_cents":0}}');
-  raise notice 'T12 FALHOU: aceitou < 20%%';
+  insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":91000,"pix_cents":0}}');
+  raise notice 'T12 FALHOU: aceitou < 10%%';
 exception when others then raise notice 'T12 OK: %', sqlerrm; end $$;
+
+-- 11b. 12x com juros: 20% (1.000/800) em 12x → aceito; juros 10000, cartão 12x 110000, amount continua 100000
+insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":80000,"pix_cents":0,"juros_12x_cents":1}}')
+returning 'T22 12x com juros ' || case when modalidade='sem_juros' and amount=100000 and (metadata->'sem_juros'->>'juros_12x_cents')='10000' and (metadata->'sem_juros'->>'cartao_12x_cents')='110000' and (metadata->'sem_juros'->>'parcelas_maximas')='3' then 'OK' else 'FALHOU ' || metadata::text end;
+
+-- 11c. 15% (1.000/850): sem faixa sem juros; 12x com juros aceito (juros 15000 → 115000)
+insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":85000,"pix_cents":0}}')
+returning 'T23 15%% só 12x ' || case when modalidade='sem_juros' and (metadata->'sem_juros'->>'parcelas_maximas')='0' and (metadata->'sem_juros'->>'cartao_12x_cents')='115000' then 'OK' else 'FALHOU ' || metadata::text end;
+
+-- 11d. 15% em 3x → recusado (não há faixa sem juros; só 12x)
+do $$ begin
+  insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 3, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":85000,"pix_cents":0}}');
+  raise notice 'T24 FALHOU: aceitou 3x com 15%%';
+exception when others then raise notice 'T24 OK: %', sqlerrm; end $$;
+
+-- 11e. 20% em 6x → recusado (entre 3x e 12x só vale a faixa)
+do $$ begin
+  insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 6, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":80000,"pix_cents":0}}');
+  raise notice 'T25 FALHOU: aceitou 6x com 20%%';
+exception when others then raise notice 'T25 OK: %', sqlerrm; end $$;
+
+-- 11f. 12x com juros com parcela < 20: dívida 200, à vista 160 (20%) → 220/12 = 18,33 → recusado
+do $$ begin
+  insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 20000, 'cartao', 12, '{"sem_juros":{"divida_cents":20000,"a_vista_cents":16000,"pix_cents":0}}');
+  raise notice 'T26 FALHOU: aceitou parcela 12x < 20';
+exception when others then raise notice 'T26 OK: %', sqlerrm; end $$;
+
+-- 11g. Combinado 20% com PIX 300: cartão 700, juros sobre a dívida (100) → 12x de 80000; split confere
+insert into public.charges (created_by, amount, payment_method, installments, pix_amount, card_amount, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao_pix', 12, 30000, 70000, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":80000,"pix_cents":30000}}')
+returning 'T27 combinado 12x ' || case when modalidade='sem_juros' and (metadata->'sem_juros'->>'cartao_cents')='70000' and (metadata->'sem_juros'->>'cartao_12x_cents')='80000' then 'OK' else 'FALHOU ' || metadata::text end;
+
+-- 11h. 30% em 12x: faixa já é 12x sem juros → juros 0, cartao_12x 0
+insert into public.charges (created_by, amount, payment_method, installments, metadata) values ('22222222-2222-2222-2222-222222222222', 100000, 'cartao', 12, '{"sem_juros":{"divida_cents":100000,"a_vista_cents":70000,"pix_cents":0}}')
+returning 'T28 30%% sem juros ' || case when (metadata->'sem_juros'->>'juros_12x_cents')='0' and (metadata->'sem_juros'->>'cartao_12x_cents')='0' then 'OK' else 'FALHOU ' || metadata::text end;
 
 -- 12. Simulação obrigatória: habilitado, interruptor ligado, cartão, sem carimbo → recusado
 do $$ begin

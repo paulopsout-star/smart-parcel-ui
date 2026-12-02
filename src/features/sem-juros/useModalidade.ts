@@ -6,7 +6,8 @@ import type { Modalidade } from './index';
 export interface ModalidadeInfo {
   modalidade: Modalidade;
   chargeId: string | null;
-  semJuros?: { parcelasMaximas: number; cartaoCents: number };
+  /** parcelasMaximas = parcelas SEM juros (0 entre 10% e 20%); juros12x = opção de 12x com juros, se existir. */
+  semJuros?: { parcelasMaximas: number; cartaoCents: number; juros12x?: { jurosCents: number; cartaoCents: number } | null };
 }
 
 const COM_JUROS: ModalidadeInfo = { modalidade: 'com_juros', chargeId: null };

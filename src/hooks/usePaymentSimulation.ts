@@ -6,6 +6,9 @@ export interface InstallmentCondition {
   installmentAmount: number;
   totalAmount: number;
   paymentMethod: string;
+  /** Só na modalidade sem juros: true na condição de 12x com juros (total = cartão + juros). */
+  comJuros?: boolean;
+  jurosCents?: number;
 }
 
 export interface SimulationResponse {

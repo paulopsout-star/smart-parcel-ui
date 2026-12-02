@@ -1,8 +1,8 @@
 // @ts-nocheck
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 import {
-  corsHeaders, digits, extractUserFriendlyMessage, filtrarCondicoes, json, loadSjCharge, quitaHeaders,
-  registrarUsoSj, sjCardAmount, sjCtx, sjMaxInstallments, SJ_PARCELA_MINIMA_CENTS, sjSimulate, sjToken,
+  corsHeaders, digits, extractUserFriendlyMessage, json, loadSjCharge, quitaHeaders,
+  registrarUsoSj, sjCardAmount, sjCondicoes, sjCtx, sjJuros12x, sjMaxInstallments, SJ_MAX_PARCELAS, SJ_PARCELA_MINIMA_CENTS, sjToken,
 } from "../_shared/quitaplus-sj.ts";
 
 /**
@@ -17,7 +17,11 @@ import {
  *   - só atende cobrança com modalidade = 'sem_juros';
  *   - credencial, MerchantId e CreditorDocument fixos do CNPJ sem juros (combinação comprovada);
  *   - valida parcelas contra a faixa da cobrança e a parcela mínima, e o valor contra o cartão da simulação;
- *   - antes de autorizar, simula e exige acréscimo zero na condição escolhida (trava: nunca cobrar juros);
+ *   - 12x COM juros (desconto < 30%, metadata.sem_juros.juros_12x_cents): o valor autorizado é cartão + juros
+ *     (cartao_12x_cents); o cliente completa o que falta para 30% da dívida. É o ÚNICO caso em que o valor
+ *     autorizado difere do cartão da cobrança; charges.amount não muda;
+ *   - antes de autorizar, simula e exige acréscimo zero do Quita+ na condição escolhida (trava: o único juros
+ *     possível é o já embutido na 12x);
  *   - UMA tentativa na autorização (sem retry em 5xx): em timeout o estado é desconhecido e não se repete;
  *   - grava em metadata.quitaplus_sj o que foi usado;
  *   - não vincula o boleto do credor: o boleto do Quita+ é SEMPRE o do Inter, com o valor do cartão, emitido automaticamente (quitaplus-sj-boleto-inter).
@@ -49,17 +53,25 @@ Deno.serve(async (req) => {
     // ---- validações da modalidade ----
     const cartaoCents = sjCardAmount(charge);
     const maxParcelas = sjMaxInstallments(charge);
+    const juros12x = sjJuros12x(charge);
     const installments = Math.round(Number(requestData?.installments || 1));
     const amount = Math.round(Number(requestData?.amount || 0));
 
-    if (!(installments >= 1 && installments <= maxParcelas)) {
-      return json({ success: false, error: "installments_out_of_range", userMessage: `Esta cobrança permite até ${maxParcelas}x sem juros.` }, 200);
+    // 12x com juros: só quando a cobrança tem essa opção e a faixa não chega a 12x sem juros
+    const comJuros = installments === SJ_MAX_PARCELAS && !!juros12x && maxParcelas < SJ_MAX_PARCELAS;
+    const valorAutorizado = comJuros ? juros12x!.cartao12xCents : cartaoCents;
+
+    if (!comJuros && !(installments >= 1 && installments <= maxParcelas)) {
+      const opcoes = [maxParcelas >= 1 ? `até ${maxParcelas}x sem juros` : null, juros12x ? "12x com juros" : null].filter(Boolean).join(" ou ");
+      return json({ success: false, error: "installments_out_of_range", userMessage: `Esta cobrança permite ${opcoes || "nenhuma parcela no cartão"}.` }, 200);
     }
-    if (installments > 1 && Math.floor(cartaoCents / installments) < SJ_PARCELA_MINIMA_CENTS) {
+    if (installments > 1 && Math.floor(valorAutorizado / installments) < SJ_PARCELA_MINIMA_CENTS) {
       return json({ success: false, error: "installment_below_minimum", userMessage: "Parcela abaixo de R$ 20,00." }, 200);
     }
-    if (amount !== cartaoCents) {
-      console.error("[quitaplus-sj-prepayment] valor divergente", { amount, cartaoCents, chargeId: charge.id });
+    // O checkout manda o valor do cartão da cobrança (como no fluxo atual, em que o Quita+ soma os juros); aceita
+    // também o valor com juros, para quem já o exibe.
+    if (amount !== cartaoCents && !(comJuros && amount === valorAutorizado)) {
+      console.error("[quitaplus-sj-prepayment] valor divergente", { amount, cartaoCents, valorAutorizado, chargeId: charge.id });
       return json({ success: false, error: "amount_mismatch", userMessage: "Valor do pagamento diferente do valor da cobrança. Recarregue a página." }, 200);
     }
 
@@ -84,16 +96,15 @@ Deno.serve(async (req) => {
     }
     const cardExpirationDate = `20${exp.slice(2)}/${exp.slice(0, 2)}`;
 
-    // ---- trava: a condição escolhida precisa estar sem acréscimo no Quita+ agora ----
+    // ---- trava: a condição escolhida precisa estar sem acréscimo do Quita+ agora ----
     const token = await sjToken(ctx);
-    const sim = await sjSimulate(ctx, token, cartaoCents);
-    if (!sim.ok) {
+    const r = await sjCondicoes(ctx, token, charge);
+    if (!r.ok && r.code === "upstream") {
       return json({ success: false, error: "simulation_failed", userMessage: "Erro temporário ao validar o parcelamento. Tente novamente." }, 200);
     }
-    const { conditions, semAcrescimo } = filtrarCondicoes(sim.conditions, cartaoCents, maxParcelas);
-    const escolhida = conditions.find((c) => c.installments === installments);
-    if (!semAcrescimo || !escolhida) {
-      console.error("[quitaplus-sj-prepayment] condição sem juros indisponível", { chargeId: charge.id, installments, semAcrescimo, amostra: conditions.slice(0, 3) });
+    const escolhida = r.ok ? r.conditions.find((c) => c.installments === installments && !!c.comJuros === comJuros) : undefined;
+    if (!escolhida || escolhida.totalAmount !== valorAutorizado) {
+      console.error("[quitaplus-sj-prepayment] condição indisponível", { chargeId: charge.id, installments, comJuros, valorAutorizado, r: r.ok ? r.conditions.slice(0, 3) : r });
       return json({ success: false, error: "sem_juros_indisponivel", userMessage: "Parcelamento sem juros indisponível no momento. Entre em contato com quem enviou a cobrança." }, 200);
     }
 
@@ -102,7 +113,7 @@ Deno.serve(async (req) => {
       MerchantId: ctx.merchantId,
       CreditorName: ctx.creditorName,
       CreditorDocument: ctx.creditorDocument,
-      AmountInCents: cartaoCents,
+      AmountInCents: valorAutorizado,
       Installments: installments,
       PayerDocument: payer.document,
       PayerEmail: payer.email,
@@ -114,7 +125,7 @@ Deno.serve(async (req) => {
       CardCvv: cvv,
     };
     const fullUrl = `${ctx.baseUrl}/prepayment/authorize`;
-    console.log("[quitaplus-sj-prepayment] autorizando", { chargeId: charge.id, AmountInCents: cartaoCents, Installments: installments, MerchantId: ctx.merchantId, CreditorDocument: ctx.creditorDocument });
+    console.log("[quitaplus-sj-prepayment] autorizando", { chargeId: charge.id, AmountInCents: valorAutorizado, Installments: installments, comJuros, jurosCents: comJuros ? juros12x!.jurosCents : 0, MerchantId: ctx.merchantId, CreditorDocument: ctx.creditorDocument });
 
     let quitaResponse: Response;
     try {
@@ -145,8 +156,9 @@ Deno.serve(async (req) => {
     // ---- banco: mesmos efeitos do fluxo atual ----
     const splitStatus = isApproved ? "pending" : "failed";
     if (paymentLinkId) {
+      // display_amount_cents = total da condição (cartão + juros na 12x com juros; igual ao cartão nas demais)
       const { error } = await supabase.from("payment_splits")
-        .update({ pre_payment_key: prePaymentKey, authorization_code: quitaData.authorizationCode ?? quitaData.authorization_code ?? null, status: splitStatus })
+        .update({ pre_payment_key: prePaymentKey, authorization_code: quitaData.authorizationCode ?? quitaData.authorization_code ?? null, status: splitStatus, installments, display_amount_cents: escolhida.totalAmount })
         .eq("payment_link_id", paymentLinkId).eq("method", "credit_card");
       if (error) console.error("[quitaplus-sj-prepayment] payment_splits:", error);
     }
@@ -177,7 +189,7 @@ Deno.serve(async (req) => {
 
     if (!isApproved) {
       await supabase.from("charges").update({ pre_payment_key: prePaymentKey, status: "payment_denied" }).eq("id", charge.id);
-      await registrarUsoSj(supabase, charge.id, ctx, { pre_payment_key: prePaymentKey, aprovado: false, parcelas: installments, em: new Date().toISOString() });
+      await registrarUsoSj(supabase, charge.id, ctx, { pre_payment_key: prePaymentKey, aprovado: false, parcelas: installments, valor_cents: valorAutorizado, com_juros: comJuros, em: new Date().toISOString() });
       return json({ success: false, error: "payment_not_approved", userMessage: apiMessage || extractUserFriendlyMessage(responseText, quitaResponse.status), prePaymentKey, isApproved: false, apiRawResponse: responseText, apiMetadata }, 200);
     }
 
@@ -185,7 +197,8 @@ Deno.serve(async (req) => {
       .update({ pre_payment_key: prePaymentKey, payment_authorized_at: new Date().toISOString(), status: "pre_authorized" })
       .eq("id", charge.id);
     await registrarUsoSj(supabase, charge.id, ctx, {
-      pre_payment_key: prePaymentKey, aprovado: true, parcelas: installments, valor_cents: cartaoCents,
+      pre_payment_key: prePaymentKey, aprovado: true, parcelas: installments, valor_cents: valorAutorizado,
+      com_juros: comJuros, juros_cents: comJuros ? juros12x!.jurosCents : 0, cartao_cents: cartaoCents,
       total_condicao_cents: escolhida.totalAmount, em: new Date().toISOString(),
     });
 
@@ -205,7 +218,7 @@ Deno.serve(async (req) => {
     const rt = (globalThis as any).EdgeRuntime;
     if (rt?.waitUntil) rt.waitUntil(issue); else await issue;
 
-    return json({ success: true, modalidade: "sem_juros", prePaymentKey, boletoLinked, linkBoletoError, apiRawResponse: responseText, apiMetadata });
+    return json({ success: true, modalidade: "sem_juros", comJuros, valorAutorizadoCents: valorAutorizado, prePaymentKey, boletoLinked, linkBoletoError, apiRawResponse: responseText, apiMetadata });
   } catch (e) {
     console.error("[quitaplus-sj-prepayment] erro fatal:", e);
     return json({ success: false, error: "internal_error", userMessage: "Erro temporário. Por favor, tente novamente.", code: 500 }, 200);

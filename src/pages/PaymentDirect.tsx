@@ -376,7 +376,9 @@ export default function PaymentDirect() {
           <Alert className="mb-6 rounded-xl border-emerald-500/40 bg-emerald-500/5">
             <AlertCircle className="h-4 w-4 text-emerald-600" />
             <AlertDescription>
-              Parcelamento <strong>sem juros</strong>: o valor total é o mesmo em qualquer quantidade de parcelas.
+              {simulation?.simulation?.conditions?.some((c) => c.comJuros)
+                ? <>Parcelamento <strong>sem juros</strong> nas parcelas indicadas; a opção de 12x tem juros, com o total informado ao lado.</>
+                : <>Parcelamento <strong>sem juros</strong>: o valor total é o mesmo em qualquer quantidade de parcelas.</>}
             </AlertDescription>
           </Alert>
         )}
@@ -400,6 +402,7 @@ export default function PaymentDirect() {
                   onSelectInstallmentsChange={handleSelectInstallmentsChange}
                   selectResult={option.isSelectInstallments ? selectResult : undefined}
                   installmentConditions={option.isSelectInstallments ? simulation?.simulation?.conditions : undefined}
+                  rotularJuros={modalidade === 'sem_juros'}
                 />
               ))}
             </div>

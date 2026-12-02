@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
-import { corsHeaders, filtrarCondicoes, json, loadSjCharge, sjCardAmount, sjCtx, sjMaxInstallments, sjSimulate, sjToken } from "../_shared/quitaplus-sj.ts";
+import { corsHeaders, json, loadSjCharge, sjCardAmount, sjCondicoes, sjCtx, sjToken } from "../_shared/quitaplus-sj.ts";
 
 /**
  * quitaplus-sj-simulation — condições de parcelamento SEM JUROS para uma cobrança.
@@ -8,9 +8,11 @@ import { corsHeaders, filtrarCondicoes, json, loadSjCharge, sjCardAmount, sjCtx,
  * Diferenças em relação a quitaplus-simulation (fluxo atual, intacto):
  *   - recebe { chargeId } ou { paymentLinkId }, nunca valor nem lojista: tudo vem da cobrança;
  *   - só atende cobrança com modalidade = 'sem_juros' (senão { code: 'not_sem_juros' });
- *   - devolve só as parcelas da faixa da cobrança e com parcela ≥ R$ 20,00;
+ *   - devolve só as parcelas SEM juros da faixa da cobrança (parcela ≥ R$ 20,00) e, quando a cobrança tem
+ *     metadata.sem_juros.juros_12x_cents (desconto < 30%), a condição de 12x COM juros (comJuros: true,
+ *     total = cartão + juros, simulada pelo valor com juros);
  *   - se o Quita+ devolver acréscimo para o lojista sem juros, responde { code: 'sem_juros_indisponivel' }
- *     e NÃO devolve condições (trava de segurança: nunca cobrar juros numa cobrança sem juros).
+ *     e NÃO devolve condições (trava de segurança: o único "juros" possível é o já embutido na 12x).
  *
  * Resposta compatível com usePaymentSimulation: { success, simulation: { conditions }, semJuros: {...} }.
  */
@@ -32,24 +34,16 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "Modalidade sem juros indisponível", code: "sem_juros_config" }, 200);
     }
 
-    const cartaoCents = sjCardAmount(charge);
-    const maxParcelas = sjMaxInstallments(charge);
-    if (cartaoCents <= 0) return json({ success: false, error: "Cobrança sem valor de cartão", code: "no_card_amount" }, 200);
-
-    console.log("[quitaplus-sj-simulation]", { chargeId: charge.id, cartaoCents, maxParcelas, merchantId: ctx.merchantId });
+    if (sjCardAmount(charge) <= 0) return json({ success: false, error: "Cobrança sem valor de cartão", code: "no_card_amount" }, 200);
 
     const token = await sjToken(ctx);
-    const sim = await sjSimulate(ctx, token, cartaoCents);
-    if (!sim.ok) {
-      console.error("[quitaplus-sj-simulation] Quita+ HTTP", sim.status, sim.body);
-      return json({ success: false, error: "Erro na simulação", code: "upstream", httpStatus: sim.status }, 200);
-    }
-
-    const { conditions, semAcrescimo } = filtrarCondicoes(sim.conditions, cartaoCents, maxParcelas);
-    if (!semAcrescimo) {
-      console.error("[quitaplus-sj-simulation] Quita+ devolveu acréscimo para o lojista sem juros", {
-        chargeId: charge.id, cartaoCents, amostra: conditions.slice(0, 3),
-      });
+    const r = await sjCondicoes(ctx, token, charge);
+    if (!r.ok) {
+      if (r.code === "upstream") {
+        console.error("[quitaplus-sj-simulation] Quita+ HTTP", r.status, r.body);
+        return json({ success: false, error: "Erro na simulação", code: "upstream", httpStatus: r.status }, 200);
+      }
+      console.error("[quitaplus-sj-simulation] condições sem juros indisponíveis", { chargeId: charge.id, ...(r.detalhe as object) });
       return json({
         success: false,
         code: "sem_juros_indisponivel",
@@ -57,10 +51,12 @@ Deno.serve(async (req) => {
       }, 200);
     }
 
+    console.log("[quitaplus-sj-simulation]", { chargeId: charge.id, cartaoCents: r.cartaoCents, maxParcelas: r.maxParcelas, juros12x: r.juros12x, merchantId: ctx.merchantId });
+
     return json({
       success: true,
-      simulation: { conditions },
-      semJuros: { chargeId: charge.id, cartaoCents, parcelasMaximas: maxParcelas, merchantId: ctx.merchantId },
+      simulation: { conditions: r.conditions },
+      semJuros: { chargeId: charge.id, cartaoCents: r.cartaoCents, parcelasMaximas: r.maxParcelas, juros12x: r.juros12x, merchantId: ctx.merchantId },
     });
   } catch (e) {
     console.error("[quitaplus-sj-simulation] erro:", e);

@@ -69,8 +69,22 @@ function SummaryRow({ label, value, strong = false, highlight = false }: { label
  */
 function CondicaoCard({ resultado, opcao }: { resultado: ResultadoSemJuros; opcao: OpcaoParcela | null }) {
   const pixCobreTudo = resultado.cartaoCents === 0;
-  const maior = resultado.opcoes.length ? resultado.opcoes[resultado.opcoes.length - 1] : null;
-  const destaque = opcao ?? maior;
+  const maiorSemJuros = resultado.opcoes.length ? resultado.opcoes[resultado.opcoes.length - 1] : null;
+  const destaque = opcao ?? maiorSemJuros ?? resultado.opcao12x;
+  const temSemJuros = resultado.parcelasMaximas > 0;
+  const tem12x = !!resultado.opcao12x;
+  const titulo = pixCobreTudo
+    ? 'Pagamento integral via PIX'
+    : temSemJuros && tem12x
+      ? `Até ${resultado.parcelasMaximas}x sem juros ou 12x com juros`
+      : temSemJuros
+        ? `Pagamento em até ${resultado.parcelasMaximas}x sem juros`
+        : 'Pagamento em 12x com juros';
+  const detalhe = pixCobreTudo
+    ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} via PIX, sem custo adicional.`
+    : temSemJuros
+      ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em até ${resultado.parcelasMaximas} parcelas sem pagar nada além do valor original${tem12x ? `, ou em 12x de ${formatCents(resultado.opcao12x!.valorParcelaCents)} com juros` : ''}.`
+      : `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em 12 parcelas de ${formatCents(resultado.opcao12x!.valorParcelaCents)} (total ${formatCents(resultado.opcao12x!.totalCents)}, com juros).`;
   return (
     <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900 dark:bg-emerald-950/30">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -78,25 +92,23 @@ function CondicaoCard({ resultado, opcao }: { resultado: ResultadoSemJuros; opca
           <div className="mt-0.5 rounded-lg bg-emerald-600 p-1.5 text-white"><CreditCard className="h-4 w-4" /></div>
           <div>
             <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Condição para o cliente</p>
-            <p className="text-lg font-bold leading-tight text-slate-900 dark:text-slate-100">
-              {pixCobreTudo ? 'Pagamento integral via PIX' : `Pagamento em até ${resultado.parcelasMaximas}x sem juros`}
-            </p>
-            <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80">
-              {pixCobreTudo
-                ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} via PIX, sem custo adicional.`
-                : `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em até ${resultado.parcelasMaximas} parcelas, sem pagar nada além do valor original.`}
-            </p>
+            <p className="text-lg font-bold leading-tight text-slate-900 dark:text-slate-100">{titulo}</p>
+            <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80">{detalhe}</p>
           </div>
         </div>
         {!pixCobreTudo && destaque && (
           <div className="text-right sm:min-w-[140px]">
             <p className="text-[11px] text-muted-foreground">
-              {opcao ? (opcao.parcelas === 1 ? 'À vista no cartão' : `Parcela em ${opcao.parcelas}x`) : `Parcele em até ${destaque.parcelas}x`}
+              {opcao
+                ? (opcao.parcelas === 1 ? 'À vista no cartão' : `Parcela em ${opcao.parcelas}x${opcao.comJuros ? ' com juros' : ''}`)
+                : `Parcele em até ${destaque.parcelas}x${destaque.comJuros ? ' com juros' : ''}`}
             </p>
             <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
               {formatCents(destaque.parcelas === 1 ? destaque.totalCents : destaque.valorParcelaCents)}
             </p>
-            <p className="text-[11px] text-muted-foreground whitespace-nowrap">Total da cobrança: {formatCents(resultado.totalClienteCents)}</p>
+            <p className="text-[11px] text-muted-foreground whitespace-nowrap">
+              {destaque.comJuros ? `Total com juros: ${formatCents(destaque.totalCents)}` : `Total da cobrança: ${formatCents(resultado.totalClienteCents)}`}
+            </p>
           </div>
         )}
       </div>
@@ -178,9 +190,16 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
 
   const camposPreenchidos = toCents(dividaInput) > 0 && toCents(aVistaInput) > 0;
   const erroVisivel = camposPreenchidos ? resultado.erro : undefined;
-  const opcaoSelecionada = resultado.opcoes.find((o) => o.parcelas === parcelasSelecionadas) ?? null;
+  // Opções do cartão: as sem juros da faixa + a de 12x com juros (quando existe); a 12x sem juros (faixa 30%) não duplica
+  const opcoesCartao = useMemo<OpcaoParcela[]>(
+    () => (resultado.opcao12x ? [...resultado.opcoes, resultado.opcao12x] : resultado.opcoes),
+    [resultado.opcoes, resultado.opcao12x],
+  );
+  const opcaoSelecionada = opcoesCartao.find((o) => o.parcelas === parcelasSelecionadas) ?? null;
   const pixCobreTudo = resultado.valido && resultado.elegivel && resultado.cartaoCents === 0;
+  const semOpcaoCartao = resultado.valido && resultado.elegivel && resultado.cartaoCents > 0 && opcoesCartao.length === 0;
   const podeContinuar = resultado.valido && resultado.elegivel && (!!opcaoSelecionada || pixCobreTudo);
+  const totalComJurosCents = resultado.totalClienteCents + (opcaoSelecionada?.jurosCents ?? 0);
   // Acima do desconto máximo retido (35%) a regra de repasse devolve parte ao cliente: muda só a apresentação
   const repasseAoCliente = resultado.descontoPct > DESCONTO_MAXIMO_RETIDO + 1e-9;
 
@@ -193,7 +212,7 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
     const cartao = opcaoSelecionada
       ? (opcaoSelecionada.parcelas === 1
         ? `Cartão à vista: ${formatCents(opcaoSelecionada.totalCents)}`
-        : `Cartão: ${opcaoSelecionada.parcelas}x de ${formatCents(opcaoSelecionada.valorParcelaCents)} sem juros = ${formatCents(opcaoSelecionada.totalCents)}`)
+        : `Cartão: ${opcaoSelecionada.parcelas}x de ${formatCents(opcaoSelecionada.valorParcelaCents)} ${opcaoSelecionada.comJuros ? 'com juros' : 'sem juros'} = ${formatCents(opcaoSelecionada.totalCents)}`)
       : null;
     return [
       '💳 Simulação de pagamento sem juros',
@@ -204,9 +223,9 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
       resultado.pixCents > 0 ? `PIX: ${formatCents(resultado.pixCents)}` : null,
       cartao,
       '',
-      `Total do cliente: ${formatCents(resultado.totalClienteCents)}`,
+      `Total do cliente: ${formatCents(totalComJurosCents)}`,
     ].filter((l) => l !== null).join('\n');
-  }, [opcaoSelecionada, resultado]);
+  }, [opcaoSelecionada, resultado, totalComJurosCents]);
 
   const continuar = useCallback(() => {
     if (!podeContinuar) return;
@@ -283,7 +302,7 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
           <Alert>
             <Info className="h-4 w-4" />
             <AlertDescription>
-              Este desconto não habilita parcelamento sem juros. Abaixo, a simulação padrão do Quita+ com juros
+              Desconto abaixo de 10%: não habilita a modalidade sem juros. Abaixo, a simulação padrão do Quita+ com juros
               para {formatCents(cartaoComJurosCents)} no cartão.
             </AlertDescription>
           </Alert>
@@ -320,31 +339,54 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
                 {pixCobreTudo ? 'O PIX cobre todo o valor. Não há parcela no cartão.' : 'Escolha em quantas vezes o cliente poderá pagar.'}
               </p>
             </div>
-            <Badge className="bg-green-100 text-green-800 hover:bg-green-100 whitespace-nowrap">
-              Até {resultado.parcelasMaximas}x sem juros
-            </Badge>
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {resultado.parcelasMaximas > 0 && (
+                <Badge className="bg-green-100 text-green-800 hover:bg-green-100 whitespace-nowrap">
+                  Até {resultado.parcelasMaximas}x sem juros
+                </Badge>
+              )}
+              {resultado.opcao12x && (
+                <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-100 whitespace-nowrap">
+                  12x com juros
+                </Badge>
+              )}
+            </div>
           </div>
 
-          {!pixCobreTudo && (
+          {semOpcaoCartao && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>
+                Nenhuma parcela possível no cartão: a parcela ficaria abaixo de {formatCents(PARCELA_MINIMA_CENTS)}. Aumente o PIX ou reveja os valores.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {!pixCobreTudo && opcoesCartao.length > 0 && (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {resultado.opcoes.map((opcao) => {
+                {opcoesCartao.map((opcao) => {
                   const ativa = opcao.parcelas === parcelasSelecionadas;
+                  // classes estáticas (o JIT do Tailwind não gera nomes montados em tempo de execução)
+                  const classeAtiva = opcao.comJuros
+                    ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600 dark:bg-blue-950/30'
+                    : 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-600 dark:bg-emerald-950/30';
+                  const classeInativa = opcao.comJuros ? 'border-border hover:border-blue-400 hover:bg-accent' : 'border-border hover:border-emerald-400 hover:bg-accent';
+                  const marcador = opcao.comJuros ? 'border-blue-600 bg-blue-600' : 'border-emerald-600 bg-emerald-600';
                   return (
                     <button
-                      key={opcao.parcelas}
+                      key={`${opcao.parcelas}${opcao.comJuros ? '-juros' : ''}`}
                       type="button"
                       onClick={() => setParcelasSelecionadas(opcao.parcelas)}
                       aria-pressed={ativa}
-                      className={`relative rounded-lg border px-3 py-3 text-left transition-colors ${
-                        ativa
-                          ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-600 dark:bg-emerald-950/30'
-                          : 'border-border hover:border-emerald-400 hover:bg-accent'
-                      }`}
+                      className={`relative rounded-lg border px-3 py-3 text-left transition-colors ${ativa ? classeAtiva : classeInativa}`}
                     >
-                      <span className={`absolute right-2.5 top-2.5 h-3.5 w-3.5 rounded-full border-2 ${ativa ? 'border-emerald-600 bg-emerald-600' : 'border-muted-foreground/40'}`} aria-hidden />
+                      <span className={`absolute right-2.5 top-2.5 h-3.5 w-3.5 rounded-full border-2 ${ativa ? marcador : 'border-muted-foreground/40'}`} aria-hidden />
                       <p className="font-semibold">{opcao.parcelas === 1 ? 'À vista' : `${opcao.parcelas}x`}</p>
                       <p className="text-xs text-muted-foreground">{formatCents(opcao.valorParcelaCents)}</p>
+                      <p className={`text-[11px] ${opcao.comJuros ? 'text-blue-700 dark:text-blue-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                        {opcao.comJuros ? 'com juros' : 'sem juros'}
+                      </p>
                     </button>
                   );
                 })}
@@ -352,6 +394,11 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
               {resultado.opcoes.length < resultado.parcelasMaximas && (
                 <p className="text-xs text-muted-foreground">
                   O valor mínimo da parcela é de {formatCents(PARCELA_MINIMA_CENTS)}: acima de {resultado.opcoes.length}x ela ficaria abaixo disso.
+                </p>
+              )}
+              {resultado.opcao12x && (
+                <p className="text-xs text-muted-foreground">
+                  Em 12x o total do cartão é {formatCents(resultado.opcao12x.totalCents)}, já com os juros de {formatCents(resultado.opcao12x.jurosCents ?? 0)}.
                 </p>
               )}
             </>
@@ -371,8 +418,11 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
             {resultado.cartaoCents > 0 && (
               <SummaryRow
                 label={opcaoSelecionada ? `Pagamento no cartão (${opcaoSelecionada.parcelas === 1 ? 'à vista' : `${opcaoSelecionada.parcelas}x`})` : 'Pagamento no cartão'}
-                value={opcaoSelecionada ? formatCents(opcaoSelecionada.totalCents) : formatCents(resultado.cartaoCents)}
+                value={formatCents(resultado.cartaoCents)}
               />
+            )}
+            {opcaoSelecionada?.comJuros && (
+              <SummaryRow label={`Juros (${opcaoSelecionada.parcelas}x)`} value={`+ ${formatCents(opcaoSelecionada.jurosCents ?? 0)}`} />
             )}
             {repasseAoCliente && (
               <SummaryRow
@@ -382,7 +432,7 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
               />
             )}
             <Separator />
-            <SummaryRow label="Total da cobrança" value={formatCents(resultado.totalClienteCents)} strong />
+            <SummaryRow label={opcaoSelecionada?.comJuros ? 'Total com juros' : 'Total da cobrança'} value={formatCents(totalComJurosCents)} strong />
           </div>
 
           {opcaoSelecionada && (
@@ -390,7 +440,7 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros 
               <Check className="h-4 w-4" />
               {opcaoSelecionada.parcelas === 1
                 ? 'À vista no cartão, sem juros'
-                : `${opcaoSelecionada.parcelas}x de ${formatCents(opcaoSelecionada.valorParcelaCents)} no cartão, sem juros`}
+                : `${opcaoSelecionada.parcelas}x de ${formatCents(opcaoSelecionada.valorParcelaCents)} no cartão, ${opcaoSelecionada.comJuros ? 'com juros' : 'sem juros'}`}
               {opcaoSelecionada.ultimaParcelaCents !== opcaoSelecionada.valorParcelaCents &&
                 ` (última de ${formatCents(opcaoSelecionada.ultimaParcelaCents)})`}
             </p>

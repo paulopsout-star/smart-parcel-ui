@@ -5,7 +5,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
  * public-charge-modalidade — diz ao checkout público qual é a modalidade de uma cobrança.
  *
  * Só lê o banco (sem Quita+). Entrada: GET ?id=<payment_link.id | charge.id> ou POST { id }.
- * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents } }.
+ * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents, juros12x: { jurosCents, cartaoCents } | null } }.
+ * parcelasMaximas pode ser 0 (desconto entre 10% e 20%: só a opção de 12x com juros).
  * Para id desconhecido responde com_juros, que é o comportamento atual do checkout.
  *
  * Existe para o checkout decidir entre as funções atuais e as `quitaplus-sj-*` sem que nenhuma
@@ -39,12 +40,16 @@ Deno.serve(async (req) => {
     if (charge.modalidade !== "sem_juros") return json({ modalidade: "com_juros", chargeId: charge.id });
 
     const sj = (charge.metadata?.sem_juros ?? {}) as Record<string, unknown>;
+    const cartaoCents = Number(sj.cartao_cents) || 0;
+    const jurosCents = Number(sj.juros_12x_cents) || 0;
+    const cartao12xCents = Number(sj.cartao_12x_cents) || 0;
     return json({
       modalidade: "sem_juros",
       chargeId: charge.id,
       semJuros: {
-        parcelasMaximas: Math.min(12, Math.max(1, Number(sj.parcelas_maximas) || 1)),
-        cartaoCents: Number(sj.cartao_cents) || 0,
+        parcelasMaximas: Math.min(12, Math.max(0, Number(sj.parcelas_maximas) || 0)),
+        cartaoCents,
+        juros12x: jurosCents > 0 && cartao12xCents === cartaoCents + jurosCents ? { jurosCents, cartaoCents: cartao12xCents } : null,
       },
     });
   } catch (e) {

@@ -385,7 +385,7 @@ export function PaymentForm({
       toast({
         title: "Pagamento autorizado!",
         description: modalidade === 'sem_juros'
-          ? `Transação processada em ${installments}x sem juros.`
+          ? (prePaymentData?.comJuros ? `Transação processada em ${installments}x.` : `Transação processada em ${installments}x sem juros.`)
           : hasBoleto
           ? `Cartão autorizado e boleto vinculado com sucesso!`
           : `Transação processada com sucesso em ${installments}x.`,

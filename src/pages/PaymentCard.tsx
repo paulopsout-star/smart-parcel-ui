@@ -364,6 +364,7 @@ export default function PaymentCard() {
                     <div className="flex items-center justify-between w-full gap-4">
                       <span className="font-medium">
                         {opt.installments}x de {formatCurrency(opt.installmentAmount)}
+                        {modalidade === 'sem_juros' && opt.installments > 1 ? (opt.comJuros ? ' com juros' : ' sem juros') : ''}
                       </span>
                       <span className="text-muted-foreground text-xs">
                         Total: {formatCurrency(opt.totalAmount)}
