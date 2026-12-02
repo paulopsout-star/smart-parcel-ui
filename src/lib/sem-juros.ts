@@ -8,11 +8,13 @@
  *  - Acima de 30%, a operação retém no máximo 35% de desconto (30% financiam as 12x e
  *    5% são margem extra). O desconto que passar disso é repassado ao cliente, reduzindo
  *    o total parcelado.
- *  - Abaixo de 30% (dez/2026): além das parcelas sem juros da faixa, existe a opção de 12x COM juros:
- *    o cliente completa o que falta para 30% da dívida (juros = 30% × dívida − desconto) e esse
- *    acréscimo entra no valor do cartão. Ex.: dívida 1.000, à vista 800 (20%) → 3x de 333,33 sem
- *    juros OU 12x de 91,67 (1.100). Os juros são calculados sempre sobre a dívida, mesmo com PIX.
- *  - Entre 10% e 20% só existe a opção de 12x com juros (não há faixa sem juros).
+ *  - Escada COM juros (dez/2026): para cada degrau da tabela acima da faixa sem juros, o cliente pode
+ *    parcelar naquele degrau completando o que falta para o desconto mínimo dele:
+ *    juros_Nx = round(pct_N × dívida) − desconto, com 3x → 20%, 6x → 25%, 9x → 27%, 12x → 30%.
+ *    O acréscimo entra só no valor do cartão. Ex.: dívida 1.000, à vista 800 (20%) → 3x de 333,33 sem
+ *    juros; 6x de 175,00 (+50); 9x de 118,89 (+70); 12x de 91,67 (+100). Com 15%: 3x +50 · 6x +100 ·
+ *    9x +120 · 12x +150. Os juros são calculados sempre sobre a dívida, mesmo com PIX.
+ *  - Entre 10% e 20% não há faixa sem juros: só a escada com juros (3x/6x/9x/12x).
  *  - Abaixo de 10% não há modalidade sem juros: cai no fluxo atual, com juros do Quita+.
  *  - Pagamento combinado: o operador informa o PIX; o restante do total do cliente vai
  *    para o cartão. Não há taxa de PIX neste fluxo.
@@ -35,7 +37,7 @@ export const TABELA_SEM_JUROS: readonly FaixaSemJuros[] = [
   { descontoMinimo: 0.20, parcelasMaximas: 3 },
 ];
 
-/** Desconto mínimo que habilita a modalidade (piso de dez/2026: 10%, só com a opção de 12x com juros). */
+/** Desconto mínimo que habilita a modalidade (piso de dez/2026: 10%, só com a escada com juros). */
 export const DESCONTO_MINIMO_SEM_JUROS = 0.10;
 
 /** Menor desconto que libera alguma parcela SEM juros (primeira faixa da tabela). */
@@ -43,7 +45,31 @@ export const DESCONTO_MINIMO_FAIXA_SEM_JUROS = TABELA_SEM_JUROS[TABELA_SEM_JUROS
 
 /** Retenção que financia 12x; abaixo disso o cliente completa a diferença como juros na opção de 12x. */
 export const DESCONTO_ALVO_12X = 0.30;
-export const PARCELAS_COM_JUROS = 12;
+/** Parcelas que podem ter a opção com juros (os degraus da tabela): 3, 6, 9 e 12. */
+export const PARCELAS_COM_JUROS: readonly number[] = TABELA_SEM_JUROS.map((f) => f.parcelasMaximas).sort((a, b) => a - b);
+
+/** Degrau da escada com juros: juros e valor do cartão (cartão + juros) para aquela quantidade de parcelas. */
+export interface OpcaoComJuros {
+  parcelas: number;
+  jurosCents: number;
+  /** Valor autorizado no cartão nessa opção = cartão + juros. */
+  cartaoCents: number;
+}
+
+/**
+ * Juros de cada degrau ACIMA da faixa sem juros: o que falta para o desconto mínimo do degrau (inteiro em centavos).
+ * Vazio quando não elegível ou quando a faixa já é 12x. Ordem crescente de parcelas.
+ */
+export function calcularEscadaJuros(dividaCents: number, descontoCents: number, parcelasMaximas: number, elegivel: boolean): { parcelas: number; jurosCents: number }[] {
+  if (!elegivel) return [];
+  const escada: { parcelas: number; jurosCents: number }[] = [];
+  for (const faixa of [...TABELA_SEM_JUROS].reverse()) {
+    if (faixa.parcelasMaximas <= parcelasMaximas) continue;
+    const jurosCents = Math.max(0, Math.round(dividaCents * faixa.descontoMinimo) - descontoCents);
+    if (jurosCents > 0) escada.push({ parcelas: faixa.parcelasMaximas, jurosCents });
+  }
+  return escada;
+}
 
 /** Desconto máximo que a operação retém (padrão); o excedente volta para o cliente. */
 export const DESCONTO_MAXIMO_RETIDO = 0.35;
@@ -88,7 +114,7 @@ export interface OpcaoParcela {
   valorParcelaCents: number;
   ultimaParcelaCents: number;
   totalCents: number;
-  /** true só na opção de 12x com juros (total = cartão + juros). */
+  /** true nas opções da escada com juros (total = cartão + juros). */
   comJuros?: boolean;
   /** Juros embutidos no total (0 nas opções sem juros). */
   jurosCents?: number;
@@ -105,14 +131,10 @@ export interface ResultadoSemJuros {
   /** Fração 0..1. */
   descontoPct: number;
 
-  /** Desconto ≥ 10%: a cobrança entra na modalidade (sem juros e/ou 12x com juros). */
+  /** Desconto ≥ 10%: a cobrança entra na modalidade (sem juros e/ou escada com juros). */
   elegivel: boolean;
-  /** Parcelas SEM juros da faixa; 0 entre 10% e 20% (só existe a opção de 12x com juros). */
+  /** Parcelas SEM juros da faixa; 0 entre 10% e 20% (só existe a escada com juros). */
   parcelasMaximas: number;
-  /** Juros da opção de 12x = 30% × dívida − desconto; 0 quando o desconto já é ≥ 30% ou não elegível. */
-  jurosCents: number;
-  /** Valor do cartão na opção de 12x com juros (cartão + juros); 0 quando não existe essa opção. */
-  cartao12xCents: number;
 
   /** Retenção máxima usada no cálculo (a da empresa; 0.35 por padrão). */
   retencaoMaxima: number;
@@ -131,8 +153,11 @@ export interface ResultadoSemJuros {
 
   /** Opções de parcelamento sem juros para o valor do cartão (vazio se não elegível ou cartão = 0). */
   opcoes: OpcaoParcela[];
-  /** Opção de 12x com juros (desconto < 30%); null se não existe ou a parcela ficaria abaixo do mínimo. */
-  opcao12x: OpcaoParcela | null;
+  /**
+   * Escada com juros (degraus acima da faixa: 3x/6x/9x/12x conforme o desconto), já sem as parcelas que ficariam
+   * abaixo do mínimo. Cada uma tem comJuros = true e jurosCents. Vazia quando a faixa já é 12x ou cartão = 0.
+   */
+  opcoesComJuros: OpcaoParcela[];
 }
 
 function faixaPara(descontoPct: number): number {
@@ -158,9 +183,9 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
   const vazio: ResultadoSemJuros = {
     valido: false,
     dividaCents, aVistaCents, descontoCents: 0, descontoPct: 0,
-    elegivel: false, parcelasMaximas: 0, jurosCents: 0, cartao12xCents: 0,
+    elegivel: false, parcelasMaximas: 0,
     retencaoMaxima, descontoRetidoPct: 0, descontoRetidoCents: 0, totalClienteCents: 0, abatimentoCents: 0,
-    pixCents, cartaoCents: 0, margemOperacaoCents: 0, opcoes: [], opcao12x: null,
+    pixCents, cartaoCents: 0, margemOperacaoCents: 0, opcoes: [], opcoesComJuros: [],
   };
 
   if (dividaCents <= 0) return { ...vazio, erro: 'Informe o valor da dívida.' };
@@ -171,10 +196,8 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
   const descontoPct = descontoCents / dividaCents;
   const parcelasMaximas = faixaPara(descontoPct);
   const elegivel = descontoPct + 1e-9 >= DESCONTO_MINIMO_SEM_JUROS;
-  // 12x com juros: só quando a faixa não chega a 12x. Juros = o que falta para 30% da dívida (inteiro em centavos).
-  const jurosCents = elegivel && parcelasMaximas < PARCELAS_COM_JUROS
-    ? Math.max(0, Math.round(dividaCents * DESCONTO_ALVO_12X) - descontoCents)
-    : 0;
+  // Escada com juros: degraus acima da faixa; juros = o que falta para o desconto mínimo do degrau
+  const escada = calcularEscadaJuros(dividaCents, descontoCents, parcelasMaximas, elegivel);
 
   // Quanto do desconto a operação retém e quanto volta para o cliente
   let descontoRetidoCents: number;
@@ -192,7 +215,7 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
   if (pixCents > totalClienteCents) {
     return {
       ...vazio,
-      descontoCents, descontoPct, elegivel, parcelasMaximas, jurosCents,
+      descontoCents, descontoPct, elegivel, parcelasMaximas,
       descontoRetidoPct, descontoRetidoCents, totalClienteCents, abatimentoCents,
       erro: 'O valor do PIX não pode ser maior que o total a pagar pelo cliente.',
     };
@@ -210,22 +233,21 @@ export function calcularSemJuros(entrada: EntradaSemJuros): ResultadoSemJuros {
     }
   }
 
-  // Opção de 12x com juros: cartão + juros, respeitando a parcela mínima
-  let opcao12x: OpcaoParcela | null = null;
-  let cartao12xCents = 0;
-  if (elegivel && cartaoCents > 0 && jurosCents > 0) {
-    cartao12xCents = cartaoCents + jurosCents;
-    const o = dividirParcelas(cartao12xCents, PARCELAS_COM_JUROS);
-    if (o.valorParcelaCents >= PARCELA_MINIMA_CENTS) opcao12x = { ...o, comJuros: true, jurosCents };
-    else cartao12xCents = 0;
+  // Escada com juros: cada degrau = cartão + juros do degrau, respeitando a parcela mínima
+  const opcoesComJuros: OpcaoParcela[] = [];
+  if (elegivel && cartaoCents > 0) {
+    for (const degrau of escada) {
+      const o = dividirParcelas(cartaoCents + degrau.jurosCents, degrau.parcelas);
+      if (o.valorParcelaCents >= PARCELA_MINIMA_CENTS) opcoesComJuros.push({ ...o, comJuros: true, jurosCents: degrau.jurosCents });
+    }
   }
 
   return {
     valido: true,
     dividaCents, aVistaCents, descontoCents, descontoPct,
-    elegivel, parcelasMaximas, jurosCents, cartao12xCents,
+    elegivel, parcelasMaximas,
     retencaoMaxima, descontoRetidoPct, descontoRetidoCents, totalClienteCents, abatimentoCents,
-    pixCents, cartaoCents, margemOperacaoCents, opcoes, opcao12x,
+    pixCents, cartaoCents, margemOperacaoCents, opcoes, opcoesComJuros,
   };
 }
 
@@ -243,13 +265,13 @@ export interface SemJurosPrefill {
   totalClienteCents: number;
   abatimentoCents: number;
   parcelasMaximas: number;
-  /** Juros da opção de 12x (0 quando não existe). */
+  /** Escada com juros disponível (3x/6x/9x/12x acima da faixa). Vazia quando não há. */
+  opcoesComJuros: OpcaoComJuros[];
+  /** Juros da parcela escolhida (0 nas opções sem juros ou sem escolha). */
   jurosCents: number;
-  /** Cartão + juros na opção de 12x (0 quando não existe). */
-  cartao12xCents: number;
   /** Parcela escolhida no simulador (1 = à vista); null quando o PIX cobre tudo. */
   parcelasSelecionadas: number | null;
-  /** true quando a escolha foi a opção de 12x com juros. */
+  /** true quando a escolha foi uma opção com juros. */
   comJuros: boolean;
   /** Retenção máxima da empresa usada no cálculo (0.30 a 0.35). Ausente em prefills antigos = 0.35. */
   retencaoMaxima?: number;
@@ -265,8 +287,8 @@ export function montarPrefill(resultado: ResultadoSemJuros, opcao: OpcaoParcela 
     totalClienteCents: resultado.totalClienteCents,
     abatimentoCents: resultado.abatimentoCents,
     parcelasMaximas: resultado.parcelasMaximas,
-    jurosCents: resultado.opcao12x ? resultado.jurosCents : 0,
-    cartao12xCents: resultado.cartao12xCents,
+    opcoesComJuros: resultado.opcoesComJuros.map((o) => ({ parcelas: o.parcelas, jurosCents: o.jurosCents ?? 0, cartaoCents: o.totalCents })),
+    jurosCents: opcao?.comJuros ? opcao.jurosCents ?? 0 : 0,
     parcelasSelecionadas: opcao?.parcelas ?? null,
     comJuros: !!opcao?.comJuros,
     retencaoMaxima: resultado.retencaoMaxima,
@@ -284,7 +306,7 @@ export function recalcularPrefill(prefill: SemJurosPrefill, retencaoMaxima: numb
   const resultado = calcularSemJuros({ dividaCents: prefill.dividaCents, aVistaCents: prefill.aVistaCents, pixCents: prefill.pixCents, retencaoMaxima: alvo });
   if (!resultado.valido || !resultado.elegivel) return null;
   if (prefill.parcelasSelecionadas === null) return resultado.cartaoCents === 0 ? montarPrefill(resultado, null) : null;
-  const opcoes = resultado.opcao12x ? [...resultado.opcoes, resultado.opcao12x] : resultado.opcoes;
+  const opcoes = [...resultado.opcoes, ...resultado.opcoesComJuros];
   const opcao = opcoes.find((o) => o.parcelas === prefill.parcelasSelecionadas && !!o.comJuros === prefill.comJuros) ?? null;
   return opcao ? montarPrefill(resultado, opcao) : null;
 }

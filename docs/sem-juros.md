@@ -3,15 +3,19 @@
 Parcelamento sem juros financiado pelo desconto do credor. Tabela: ≥20% → 3x · ≥25% → 6x · ≥27% → 9x · ≥30% → 12x
 (acima de 30% a operação retém no máximo 35% da dívida; o excedente volta ao cliente). Parcela mínima R$ 20,00. Sem taxa de PIX.
 
-**Piso de 10% e 12x com juros (02/12/2026, migração `20261202120000`):** a modalidade entra a partir de 10% de desconto.
-Com desconto < 30%, além das parcelas sem juros da faixa, o cliente tem a opção de **12x com juros**: ele completa o
-que falta para 30% da dívida (juros = 30% × dívida − desconto, sempre sobre a dívida, mesmo com PIX) e esse valor entra
-no cartão. Ex.: dívida 1.000, à vista 800 (20%) → 3x de 333,33 sem juros **ou** 12x de 91,67 (total 1.100). Entre 10% e
-20% só existe a 12x com juros. Em 6x/9x vale só a faixa (não há escada de juros). `charges.amount` continua sendo a
-dívida; os juros entram só no valor autorizado no Quita+ (`metadata.quitaplus_sj.valor_cents`, `com_juros`), no
-`display_amount_cents` do split e no boleto do Inter. Para o cliente, a opção aparece só como "12x com juros" (sem
-explicar a origem). A tabela sem juros do Quita+ zera o acréscimo dele para qualquer valor até 12x, por isso a 12x é
-autorizada na mesma credencial com `AmountInCents = cartão + juros`.
+**Piso de 10% e escada com juros (02/12/2026, migrações `20261202120000` e `20261202180000`):** a modalidade entra a
+partir de 10% de desconto. Além das parcelas sem juros da faixa, cada degrau da tabela **acima** da faixa vira uma opção
+**com juros**: o cliente completa o que falta para o desconto mínimo daquele degrau (juros_Nx = pct_N × dívida − desconto,
+com 3x → 20%, 6x → 25%, 9x → 27%, 12x → 30%; sempre sobre a dívida, mesmo com PIX) e esse valor entra no cartão.
+Ex.: dívida 1.000, à vista 800 (20%) → 3x de 333,33 sem juros; 6x de 175,00 (+50); 9x de 118,89 (+70); 12x de 91,67 (+100).
+Com 15%: 3x +50 · 6x +100 · 9x +120 · 12x +150. Entre 10% e 20% não há faixa sem juros, só a escada. Parcela mínima
+R$ 20,00 vale também nos degraus. `charges.amount` continua sendo a dívida; os juros entram só no valor autorizado no
+Quita+ (`metadata.quitaplus_sj.valor_cents`, `com_juros`, `juros_cents`), no `display_amount_cents` do split e no boleto
+do Inter. O gatilho grava a escada em `metadata.sem_juros.opcoes_com_juros = [{parcelas, juros_cents, cartao_cents}]`
+(e mantém `juros_12x_cents`/`cartao_12x_cents` por compatibilidade; cobranças anteriores só têm estes dois, lidos como o
+degrau de 12x). Para o cliente, as opções aparecem só como "Nx com juros" (sem explicar a origem). A tabela sem juros do
+Quita+ zera o acréscimo dele para qualquer valor até 12x, por isso cada degrau é autorizado na mesma credencial com
+`AmountInCents = cartão + juros do degrau`.
 
 **Fato comprovado em 07/11/2026:** a tabela sem juros na autorização do Quita+ só vale com a combinação
 credencial nova + `MerchantId` + `CreditorDocument` = CNPJ sem juros (54329414000502). Qualquer outra combinação cobra com juros.
@@ -31,20 +35,20 @@ As funções atuais (`quitaplus-token`, `quitaplus-prepayment`, `quitaplus-link-
 
 1. Admin liga o interruptor (app_settings) e o parâmetro do usuário (Usuários → "Sem juros").
 2. Usuário habilitado clica em Nova Cobrança → o simulador abre. "Continuar" (≥10%) preenche a cobrança sem juros
-   (parcelas da faixa ou 12x com juros); "Continuar com juros" (<10%) preenche a cobrança no fluxo atual com o
+   (parcelas da faixa ou um degrau com juros); "Continuar com juros" (<10%) preenche a cobrança no fluxo atual com o
    carimbo `metadata.simulacao`.
    Cobrança com cartão sem simulação é recusada pelo gatilho do banco.
 3. O gatilho recalcula a regra, valida valores/parcelas/split, zera a taxa de PIX e grava `modalidade = 'sem_juros'`.
 4. Checkout: `public-charge-modalidade` diz a modalidade; sem juros usa `quitaplus-sj-simulation` (parcelas da faixa
-   sem juros + condição de 12x `comJuros` quando existe; acréscimo zero do Quita+ obrigatório em ambas as simulações)
-   e `quitaplus-sj-prepayment` (credencial/lojista/credor fixos, trava de acréscimo zero, tentativa única; na 12x com
-   juros autoriza cartão + juros). PIX sem taxa.
-5. Boleto do Quita+: **sempre o do Inter com o valor autorizado** (cartão, ou cartão + juros na 12x), emitido **automaticamente** logo após a
+   sem juros + uma condição `comJuros` por degrau da escada, simulada pelo valor com juros; acréscimo zero do Quita+
+   obrigatório em todas as simulações, que rodam em paralelo) e `quitaplus-sj-prepayment` (credencial/lojista/credor
+   fixos, trava de acréscimo zero, tentativa única; no degrau com juros autoriza cartão + juros do degrau). PIX sem taxa.
+5. Boleto do Quita+: **sempre o do Inter com o valor autorizado** (cartão, ou cartão + juros do degrau), emitido **automaticamente** logo após a
    autorização (`quitaplus-sj-boleto-inter`; o botão do histórico serve para reemitir se falhar). O boleto do
    credor (valor à vista) nunca é vinculado: o cartão vale mais que ele (inclui o desconto retido). A linha
    digitável informada pelo operador aparece só para o admin, como referência.
 6. Histórico: selo "Sem juros"; admin vê dívida, boleto do credor, desconto retido (R$ e %), repasse ao cliente e,
-   na 12x com juros, os juros cobrados e a retenção total (30% da dívida).
+   nos degraus com juros, os juros cobrados e a retenção total (pct do degrau × dívida).
 
 ## Secrets
 
@@ -60,7 +64,8 @@ As funções atuais (`quitaplus-token`, `quitaplus-prepayment`, `quitaplus-link-
 4. Piloto: ligar interruptor + parâmetro de 1 usuário; cobrança real de R$ 20,00 ponta a ponta.
 
 Testes SQL: `docs/tests/README.md`. Reversão: `docs/rollback/20261107180000_sem_juros_modalidade.down.sql` e
-`docs/rollback/20261202120000_sem_juros_piso_10_12x.down.sql` (volta ao piso de 20% sem a opção de 12x).
+`docs/rollback/20261202120000_sem_juros_piso_10_12x.down.sql` (volta ao piso de 20% sem a opção de 12x) e
+`docs/rollback/20261202180000_sem_juros_escada_com_juros.down.sql` (volta a só 12x com juros).
 
 ### Implantação do piso 10% / 12x com juros
 1. Migração `20261202120000_sem_juros_piso_10_12x.sql` (recria `sem_juros_regras` com `juros_12x_cents` e o gatilho).
@@ -68,6 +73,14 @@ Testes SQL: `docs/tests/README.md`. Reversão: `docs/rollback/20261107180000_sem
    (todas importam `_shared/quitaplus-sj.ts`).
 3. Front (Vercel). Antes do front, as funções novas continuam servindo as cobranças antigas sem mudança.
 4. Teste real pela bancada: autorização de 12x na tabela sem juros (ex.: R$ 240,00 em 12x) antes de liberar aos usuários.
+
+### Implantação da escada com juros (3x/6x/9x/12x)
+1. Migração `20261202180000_sem_juros_escada_com_juros.sql` (recria `sem_juros_regras` com `juros_3x/6x/9x_cents` e o gatilho
+   que grava `opcoes_com_juros`). Tem de entrar **antes** do front: o front novo grava a escada no metadata e só o gatilho
+   novo a recalcula e valida.
+2. Deploy de todas as `quitaplus-sj-*` (importam `_shared/quitaplus-sj.ts`) e `public-charge-modalidade`. Elas continuam
+   servindo as cobranças antigas (só 12x) sem mudança.
+3. Front (Vercel). Teste real pela bancada de um degrau intermediário (ex.: 6x com juros) antes de liberar aos usuários.
 ## Sem juros por empresa (28/11/2026, trazido ao repositório em 02/12/2026)
 
 Migração `20261128211704_sem_juros_por_empresa.sql` (já aplicada em produção): `companies.sem_juros_credencial`

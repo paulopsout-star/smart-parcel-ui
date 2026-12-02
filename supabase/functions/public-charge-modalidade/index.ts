@@ -5,9 +5,12 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
  * public-charge-modalidade — diz ao checkout público qual é a modalidade de uma cobrança.
  *
  * Só lê o banco (sem Quita+). Entrada: GET ?id=<payment_link.id | charge.id> ou POST { id }.
- * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents, juros12x: { jurosCents, cartaoCents } | null }, pixSemTaxa? }.
+ * Saída: { modalidade: 'com_juros' | 'sem_juros', chargeId, semJuros?: { parcelasMaximas, cartaoCents,
+ *          opcoesComJuros: [{ parcelas, jurosCents, cartaoCents }], juros12x: { jurosCents, cartaoCents } | null }, pixSemTaxa? }.
+ * opcoesComJuros = escada com juros (3x/6x/9x/12x acima da faixa; metadata.sem_juros.opcoes_com_juros, ou só a 12x nas
+ * cobranças anteriores a 02/12/2026); juros12x é o degrau de 12x, mantido por compatibilidade.
  * pixSemTaxa = true só para cobranças de Links em massa (batch_id preenchido).
- * parcelasMaximas pode ser 0 (desconto entre 10% e 20%: só a opção de 12x com juros).
+ * parcelasMaximas pode ser 0 (desconto entre 10% e 20%: só a escada com juros).
  * Para id desconhecido responde com_juros, que é o comportamento atual do checkout.
  *
  * Existe para o checkout decidir entre as funções atuais e as `quitaplus-sj-*` sem que nenhuma
@@ -44,15 +47,29 @@ Deno.serve(async (req) => {
 
     const sj = (charge.metadata?.sem_juros ?? {}) as Record<string, unknown>;
     const cartaoCents = Number(sj.cartao_cents) || 0;
-    const jurosCents = Number(sj.juros_12x_cents) || 0;
-    const cartao12xCents = Number(sj.cartao_12x_cents) || 0;
+    const parcelasMaximas = Math.min(12, Math.max(0, Number(sj.parcelas_maximas) || 0));
+    // Escada com juros: só degraus coerentes (3/6/9/12 acima da faixa, juros > 0, cartão = cartão + juros, parcela ≥ R$ 20)
+    const brutas: unknown[] = Array.isArray(sj.opcoes_com_juros)
+      ? sj.opcoes_com_juros
+      : [{ parcelas: 12, juros_cents: sj.juros_12x_cents, cartao_cents: sj.cartao_12x_cents }];
+    const vistas = new Set<number>();
+    const opcoesComJuros = brutas
+      .map((b) => {
+        const o = (b ?? {}) as Record<string, unknown>;
+        return { parcelas: Math.round(Number(o.parcelas) || 0), jurosCents: Math.round(Number(o.juros_cents) || 0), cartaoCents: Math.round(Number(o.cartao_cents) || 0) };
+      })
+      .filter((o) => [3, 6, 9, 12].includes(o.parcelas) && o.parcelas > parcelasMaximas && o.jurosCents > 0 && o.cartaoCents === cartaoCents + o.jurosCents && Math.floor(o.cartaoCents / o.parcelas) >= 2000)
+      .filter((o) => !vistas.has(o.parcelas) && vistas.add(o.parcelas))
+      .sort((a, b) => a.parcelas - b.parcelas);
+    const d12 = opcoesComJuros.find((o) => o.parcelas === 12);
     return json({
       modalidade: "sem_juros",
       chargeId: charge.id,
       semJuros: {
-        parcelasMaximas: Math.min(12, Math.max(0, Number(sj.parcelas_maximas) || 0)),
+        parcelasMaximas,
         cartaoCents,
-        juros12x: jurosCents > 0 && cartao12xCents === cartaoCents + jurosCents ? { jurosCents, cartaoCents: cartao12xCents } : null,
+        opcoesComJuros,
+        juros12x: d12 ? { jurosCents: d12.jurosCents, cartaoCents: d12.cartaoCents } : null,
       },
       ...lote,
     });

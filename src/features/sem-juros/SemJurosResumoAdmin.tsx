@@ -1,7 +1,7 @@
 import { Badge } from '@/components/ui/badge';
 import { formatCents } from '@/lib/currency-utils';
 import { formatarPct } from '@/lib/sem-juros';
-import { lerJuros12x, type QuitaplusSjMetadata, type SemJurosMetadata } from './index';
+import { lerOpcoesComJuros, type QuitaplusSjMetadata, type SemJurosMetadata } from './index';
 
 /** Selo curto para listas e cabeçalhos. */
 export function SemJurosBadge({ className = '' }: { className?: string }) {
@@ -21,12 +21,17 @@ export function SemJurosResumoAdmin({ dados, parcelas, uso }: { dados: SemJurosM
   const pctDivida = dados.divida_cents > 0 ? retido / dados.divida_cents : 0;
   const pctAVista = dados.a_vista_cents > 0 ? retido / dados.a_vista_cents : 0;
   const n = parcelas ?? dados.parcelas_selecionadas ?? null;
-  const juros12x = lerJuros12x(dados);
-  // Juros de 12x efetivamente cobrados: o que foi autorizado no Quita+ (uso) ou, antes do pagamento, a escolha do operador
-  const jurosCobrados = uso?.aprovado && uso.com_juros ? (uso.juros_cents ?? juros12x?.jurosCents ?? 0)
-    : !uso?.aprovado && dados.parcelas_com_juros && n === 12 ? (juros12x?.jurosCents ?? 0) : 0;
+  const escada = lerOpcoesComJuros(dados);
+  const degrauDe = (parcelas: number | null | undefined) => escada.find((o) => o.parcelas === parcelas) ?? null;
+  // Juros efetivamente cobrados: o que foi autorizado no Quita+ (uso) ou, antes do pagamento, a escolha do operador
+  const jurosCobrados = uso?.aprovado && uso.com_juros ? (uso.juros_cents ?? degrauDe(uso.parcelas)?.jurosCents ?? 0)
+    : !uso?.aprovado && dados.parcelas_com_juros ? (degrauDe(n)?.jurosCents ?? 0) : 0;
+  const parcelasComJuros = uso?.aprovado && uso.com_juros ? (uso.parcelas ?? n) : n;
   const totalComJuros = dados.total_cliente_cents + jurosCobrados;
-  const faixa = [dados.parcelas_maximas > 0 ? `até ${dados.parcelas_maximas}x sem juros` : null, juros12x ? '12x com juros' : null].filter(Boolean).join(' · ');
+  const faixa = [
+    dados.parcelas_maximas > 0 ? `até ${dados.parcelas_maximas}x sem juros` : null,
+    escada.length ? `${escada.map((o) => `${o.parcelas}x`).join(', ')} com juros` : null,
+  ].filter(Boolean).join(' · ');
 
   return (
     <div className="space-y-1.5 text-sm rounded-md border border-emerald-500/20 bg-emerald-500/5 p-3">
@@ -55,15 +60,15 @@ export function SemJurosResumoAdmin({ dados, parcelas, uso }: { dados: SemJurosM
           <span>Repassado ao cliente:</span><span>{formatCents(dados.abatimento_cents)}</span>
         </div>
       )}
-      {juros12x && (
-        <div className="flex justify-between text-ds-text-muted">
-          <span>Opção 12x com juros:</span>
-          <span>{formatCents(juros12x.jurosCents)} de juros ({formatarPct(dados.divida_cents ? juros12x.jurosCents / dados.divida_cents : 0)} da dívida) · cartão {formatCents(juros12x.cartao12xCents)}</span>
+      {escada.map((o) => (
+        <div key={o.parcelas} className="flex justify-between text-ds-text-muted">
+          <span>Opção {o.parcelas}x com juros:</span>
+          <span>{formatCents(o.jurosCents)} de juros ({formatarPct(dados.divida_cents ? o.jurosCents / dados.divida_cents : 0)} da dívida) · cartão {formatCents(o.cartaoCents)}</span>
         </div>
-      )}
+      ))}
       {jurosCobrados > 0 && (
         <div className="flex justify-between text-emerald-700 dark:text-emerald-300 font-medium">
-          <span>Juros cobrados do cliente (12x):</span>
+          <span>Juros cobrados do cliente{parcelasComJuros ? ` (${parcelasComJuros}x)` : ''}:</span>
           <span>+ {formatCents(jurosCobrados)} (retenção total {formatarPct(dados.divida_cents ? (retido + jurosCobrados) / dados.divida_cents : 0)} da dívida)</span>
         </div>
       )}

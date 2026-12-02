@@ -680,8 +680,8 @@ export default function NewCharge() {
                 parcelas_maximas: semJuros.parcelasMaximas,
                 parcelas_selecionadas: semJuros.parcelasSelecionadas,
                 parcelas_com_juros: semJuros.comJuros,
-                juros_12x_cents: semJuros.jurosCents,
-                cartao_12x_cents: semJuros.cartao12xCents,
+                // escada com juros da simulação (o gatilho recalcula e grava a versão oficial)
+                opcoes_com_juros: semJuros.opcoesComJuros.map((o) => ({ parcelas: o.parcelas, juros_cents: o.jurosCents, cartao_cents: o.cartaoCents })),
                 boleto_valor_cents: boletoCheck.cents,
               },
             } : {})
@@ -1033,7 +1033,7 @@ export default function NewCharge() {
                       <p className="text-green-900">
                         Dívida {formatBRL(semJuros.dividaCents)} · Boleto à vista {formatBRL(semJuros.aVistaCents)}
                         {semJuros.parcelasMaximas > 0 ? ` · Até ${semJuros.parcelasMaximas}x sem juros` : ''}
-                        {semJuros.cartao12xCents > 0 ? ` · 12x com juros (${formatBRL(semJuros.cartao12xCents)} no cartão)` : ''}
+                        {semJuros.opcoesComJuros.length > 0 ? ` · com juros: ${semJuros.opcoesComJuros.map((o) => `${o.parcelas}x (${formatBRL(o.cartaoCents)})`).join(', ')}` : ''}
                         {semJuros.pixCents > 0 ? ` · PIX ${formatBRL(semJuros.pixCents)}` : ''}
                         {semJuros.abatimentoCents > 0 ? ` · Repasse ao cliente ${formatBRL(semJuros.abatimentoCents)}` : ''}
                       </p>

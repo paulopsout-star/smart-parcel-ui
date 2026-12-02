@@ -34,24 +34,32 @@ export type SemJurosMetadata = {
   cartao_cents: number;
   total_cliente_cents: number;
   abatimento_cents: number;
-  /** Parcelas SEM juros da faixa; 0 entre 10% e 20% (só a opção de 12x com juros). */
+  /** Parcelas SEM juros da faixa; 0 entre 10% e 20% (só a escada com juros). */
   parcelas_maximas: number;
   parcelas_selecionadas: number | null;
-  /** true quando o operador escolheu a opção de 12x com juros na simulação. */
+  /** true quando o operador escolheu uma opção com juros na simulação. */
   parcelas_com_juros?: boolean;
-  /** Opção de 12x com juros (desconto < 30%): juros = 30% × dívida − desconto; cartão 12x = cartão + juros. 0 = não existe. */
+  /**
+   * Escada com juros (gatilho, 02/12/2026): degraus 3x/6x/9x/12x acima da faixa; juros = pct do degrau × dívida − desconto
+   * (20/25/27/30%); cartao_cents = cartão + juros. Vazia quando a faixa já é 12x.
+   */
+  opcoes_com_juros?: OpcaoComJurosMetadata[];
+  /** Degrau de 12x (compatibilidade com cobranças anteriores à escada). 0 = não existe. */
   juros_12x_cents?: number;
   cartao_12x_cents?: number;
   boleto_valor_cents?: number | null;
   validado_em?: string;
 };
 
+/** Um degrau da escada com juros como gravado em charges.metadata.sem_juros.opcoes_com_juros. */
+export type OpcaoComJurosMetadata = { parcelas: number; juros_cents: number; cartao_cents: number };
+
 /** O que o checkout/pré-autorização gravou em charges.metadata.quitaplus_sj. */
 export type QuitaplusSjMetadata = {
   pre_payment_key?: string;
   aprovado?: boolean;
   parcelas?: number;
-  /** Valor autorizado no Quita+ (cartão + juros na 12x com juros). */
+  /** Valor autorizado no Quita+ (cartão + juros nos degraus com juros). */
   valor_cents?: number;
   com_juros?: boolean;
   juros_cents?: number;
@@ -59,11 +67,19 @@ export type QuitaplusSjMetadata = {
   em?: string;
 };
 
-/** Opção de 12x com juros de uma cobrança sem juros, se existir. */
-export function lerJuros12x(sj: SemJurosMetadata | null | undefined): { jurosCents: number; cartao12xCents: number } | null {
-  const juros = Number(sj?.juros_12x_cents) || 0;
-  const cartao12x = Number(sj?.cartao_12x_cents) || 0;
-  return sj && juros > 0 && cartao12x > 0 ? { jurosCents: juros, cartao12xCents: cartao12x } : null;
+/**
+ * Escada com juros de uma cobrança sem juros (ordem crescente; vazia se não há). Lê opcoes_com_juros ou, nas
+ * cobranças anteriores a 02/12/2026, só o degrau de 12x (juros_12x_cents/cartao_12x_cents).
+ */
+export function lerOpcoesComJuros(sj: SemJurosMetadata | null | undefined): { parcelas: number; jurosCents: number; cartaoCents: number }[] {
+  if (!sj) return [];
+  const brutas: OpcaoComJurosMetadata[] = Array.isArray(sj.opcoes_com_juros)
+    ? sj.opcoes_com_juros
+    : [{ parcelas: 12, juros_cents: Number(sj.juros_12x_cents) || 0, cartao_cents: Number(sj.cartao_12x_cents) || 0 }];
+  return brutas
+    .map((o) => ({ parcelas: Number(o?.parcelas) || 0, jurosCents: Number(o?.juros_cents) || 0, cartaoCents: Number(o?.cartao_cents) || 0 }))
+    .filter((o) => o.parcelas > 1 && o.jurosCents > 0 && o.cartaoCents > 0)
+    .sort((a, b) => a.parcelas - b.parcelas);
 }
 
 export function lerUsoQuitaplusSj(metadata: unknown): QuitaplusSjMetadata | null {
@@ -113,7 +129,7 @@ export function mensagemErroSemJuros(err: unknown): string | null {
   if (/sem_juros_nao_elegivel|abaixo de (10|20)%/i.test(texto)) return 'O desconto do credor é menor que 10%: a cobrança deve seguir o fluxo com juros. Refaça a simulação.';
   if (/sem_juros_valor_divergente|difere do total sem juros/i.test(texto)) return 'O valor da cobrança não bate com a simulação. Refaça a simulação.';
   if (/sem_juros_split_divergente/i.test(texto)) return 'PIX e cartão não batem com a simulação. Refaça a simulação.';
-  if (/sem_juros_parcelas|fora da faixa sem juros/i.test(texto)) return 'Quantidade de parcelas não permitida para este desconto: use as parcelas sem juros da faixa ou 12x com juros.';
+  if (/sem_juros_parcelas|fora da faixa sem juros/i.test(texto)) return 'Quantidade de parcelas não permitida para este desconto: use as parcelas sem juros da faixa ou uma das opções com juros (3x, 6x, 9x ou 12x) da simulação.';
   if (/sem_juros_parcela_minima|Parcela abaixo de R\$ 20/i.test(texto)) return 'A parcela ficaria abaixo de R$ 20,00. Reduza o número de parcelas.';
   return null;
 }

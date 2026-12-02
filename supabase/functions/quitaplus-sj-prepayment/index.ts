@@ -2,7 +2,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.4";
 import {
   corsHeaders, digits, extractUserFriendlyMessage, json, loadSjCharge, quitaHeaders,
-  registrarUsoSj, sjCardAmount, sjCondicoes, sjCtxForCharge, sjJuros12x, sjMaxInstallments, SJ_MAX_PARCELAS, SJ_PARCELA_MINIMA_CENTS, sjToken,
+  registrarUsoSj, sjCardAmount, sjCondicoes, sjCtxForCharge, sjDescreverOpcoes, sjMaxInstallments, sjOpcoesComJuros, SJ_PARCELA_MINIMA_CENTS, sjToken,
 } from "../_shared/quitaplus-sj.ts";
 
 /**
@@ -17,11 +17,11 @@ import {
  *   - só atende cobrança com modalidade = 'sem_juros';
  *   - credencial, MerchantId e CreditorDocument fixos do CNPJ sem juros (combinação comprovada);
  *   - valida parcelas contra a faixa da cobrança e a parcela mínima, e o valor contra o cartão da simulação;
- *   - 12x COM juros (desconto < 30%, metadata.sem_juros.juros_12x_cents): o valor autorizado é cartão + juros
- *     (cartao_12x_cents); o cliente completa o que falta para 30% da dívida. É o ÚNICO caso em que o valor
- *     autorizado difere do cartão da cobrança; charges.amount não muda;
+ *   - escada COM juros (metadata.sem_juros.opcoes_com_juros: 3x/6x/9x/12x acima da faixa): o valor autorizado é
+ *     cartão + juros do degrau escolhido; o cliente completa o que falta para o desconto mínimo daquele degrau
+ *     (20/25/27/30% da dívida). É o ÚNICO caso em que o valor autorizado difere do cartão da cobrança; charges.amount não muda;
  *   - antes de autorizar, simula e exige acréscimo zero do Quita+ na condição escolhida (trava: o único juros
- *     possível é o já embutido na 12x);
+ *     possível é o já embutido no degrau);
  *   - UMA tentativa na autorização (sem retry em 5xx): em timeout o estado é desconhecido e não se repete;
  *   - grava em metadata.quitaplus_sj o que foi usado;
  *   - não vincula o boleto do credor: o boleto do Quita+ é SEMPRE o do Inter, com o valor do cartão, emitido automaticamente (quitaplus-sj-boleto-inter).
@@ -53,16 +53,18 @@ Deno.serve(async (req) => {
     // ---- validações da modalidade ----
     const cartaoCents = sjCardAmount(charge);
     const maxParcelas = sjMaxInstallments(charge);
-    const juros12x = sjJuros12x(charge);
+    const opcoesComJuros = sjOpcoesComJuros(charge);
     const installments = Math.round(Number(requestData?.installments || 1));
     const amount = Math.round(Number(requestData?.amount || 0));
 
-    // 12x com juros: só quando a cobrança tem essa opção e a faixa não chega a 12x sem juros
-    const comJuros = installments === SJ_MAX_PARCELAS && !!juros12x && maxParcelas < SJ_MAX_PARCELAS;
-    const valorAutorizado = comJuros ? juros12x!.cartao12xCents : cartaoCents;
+    // Degrau com juros: só quando a cobrança tem essa opção (sempre acima da faixa sem juros)
+    const degrau = installments > maxParcelas ? opcoesComJuros.find((o) => o.parcelas === installments) : undefined;
+    const comJuros = !!degrau;
+    const valorAutorizado = degrau ? degrau.cartaoCents : cartaoCents;
+    const jurosCents = degrau?.jurosCents ?? 0;
 
     if (!comJuros && !(installments >= 1 && installments <= maxParcelas)) {
-      const opcoes = [maxParcelas >= 1 ? `até ${maxParcelas}x sem juros` : null, juros12x ? "12x com juros" : null].filter(Boolean).join(" ou ");
+      const opcoes = sjDescreverOpcoes(maxParcelas, opcoesComJuros);
       return json({ success: false, error: "installments_out_of_range", userMessage: `Esta cobrança permite ${opcoes || "nenhuma parcela no cartão"}.` }, 200);
     }
     if (installments > 1 && Math.floor(valorAutorizado / installments) < SJ_PARCELA_MINIMA_CENTS) {
@@ -125,7 +127,7 @@ Deno.serve(async (req) => {
       CardCvv: cvv,
     };
     const fullUrl = `${ctx.baseUrl}/prepayment/authorize`;
-    console.log("[quitaplus-sj-prepayment] autorizando", { chargeId: charge.id, AmountInCents: valorAutorizado, Installments: installments, comJuros, jurosCents: comJuros ? juros12x!.jurosCents : 0, MerchantId: ctx.merchantId, CreditorDocument: ctx.creditorDocument });
+    console.log("[quitaplus-sj-prepayment] autorizando", { chargeId: charge.id, AmountInCents: valorAutorizado, Installments: installments, comJuros, jurosCents, MerchantId: ctx.merchantId, CreditorDocument: ctx.creditorDocument });
 
     let quitaResponse: Response;
     try {
@@ -156,7 +158,7 @@ Deno.serve(async (req) => {
     // ---- banco: mesmos efeitos do fluxo atual ----
     const splitStatus = isApproved ? "pending" : "failed";
     if (paymentLinkId) {
-      // display_amount_cents = total da condição (cartão + juros na 12x com juros; igual ao cartão nas demais)
+      // display_amount_cents = total da condição (cartão + juros nos degraus com juros; igual ao cartão nas demais)
       const { error } = await supabase.from("payment_splits")
         .update({ pre_payment_key: prePaymentKey, authorization_code: quitaData.authorizationCode ?? quitaData.authorization_code ?? null, status: splitStatus, installments, display_amount_cents: escolhida.totalAmount })
         .eq("payment_link_id", paymentLinkId).eq("method", "credit_card");
@@ -198,7 +200,7 @@ Deno.serve(async (req) => {
       .eq("id", charge.id);
     await registrarUsoSj(supabase, charge.id, ctx, {
       pre_payment_key: prePaymentKey, aprovado: true, parcelas: installments, valor_cents: valorAutorizado,
-      com_juros: comJuros, juros_cents: comJuros ? juros12x!.jurosCents : 0, cartao_cents: cartaoCents,
+      com_juros: comJuros, juros_cents: jurosCents, cartao_cents: cartaoCents,
       total_condicao_cents: escolhida.totalAmount, em: new Date().toISOString(),
     });
 

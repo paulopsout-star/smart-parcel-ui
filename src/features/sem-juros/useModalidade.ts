@@ -6,8 +6,16 @@ import type { Modalidade } from './index';
 export interface ModalidadeInfo {
   modalidade: Modalidade;
   chargeId: string | null;
-  /** parcelasMaximas = parcelas SEM juros (0 entre 10% e 20%); juros12x = opção de 12x com juros, se existir. */
-  semJuros?: { parcelasMaximas: number; cartaoCents: number; juros12x?: { jurosCents: number; cartaoCents: number } | null };
+  /**
+   * parcelasMaximas = parcelas SEM juros (0 entre 10% e 20%); opcoesComJuros = escada com juros (3x/6x/9x/12x acima da
+   * faixa); juros12x = o degrau de 12x (compatibilidade).
+   */
+  semJuros?: {
+    parcelasMaximas: number;
+    cartaoCents: number;
+    opcoesComJuros?: { parcelas: number; jurosCents: number; cartaoCents: number }[];
+    juros12x?: { jurosCents: number; cartaoCents: number } | null;
+  };
 }
 
 const COM_JUROS: ModalidadeInfo = { modalidade: 'com_juros', chargeId: null };

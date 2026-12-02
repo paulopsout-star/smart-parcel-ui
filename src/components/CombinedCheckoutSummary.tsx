@@ -35,7 +35,7 @@ export function CombinedCheckoutSummary({
   const cardCents = initialCardCents;
   const [cardInstallments, setCardInstallments] = useState(1);
 
-  // Modalidade decidida pelo servidor: sem_juros usa quitaplus-sj-simulation (parcelas da faixa sem juros e, se houver, 12x com juros) e PIX sem taxa
+  // Modalidade decidida pelo servidor: sem_juros usa quitaplus-sj-simulation (parcelas da faixa sem juros e, se houver, a escada com juros 3x/6x/9x/12x) e PIX sem taxa
   const { modalidade, data: simulationData, isLoading: isSimulating, error: simulationError } = useModalidadeSimulation(
     paymentLinkId || chargeId,
     cardCents > 0 ? cardCents : null,

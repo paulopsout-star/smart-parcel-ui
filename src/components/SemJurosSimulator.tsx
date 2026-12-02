@@ -71,21 +71,25 @@ function SummaryRow({ label, value, strong = false, highlight = false }: { label
 function CondicaoCard({ resultado, opcao }: { resultado: ResultadoSemJuros; opcao: OpcaoParcela | null }) {
   const pixCobreTudo = resultado.cartaoCents === 0;
   const maiorSemJuros = resultado.opcoes.length ? resultado.opcoes[resultado.opcoes.length - 1] : null;
-  const destaque = opcao ?? maiorSemJuros ?? resultado.opcao12x;
+  const escada = resultado.opcoesComJuros;
+  const maiorComJuros = escada.length ? escada[escada.length - 1] : null;
+  const destaque = opcao ?? maiorSemJuros ?? maiorComJuros;
   const temSemJuros = resultado.parcelasMaximas > 0;
-  const tem12x = !!resultado.opcao12x;
+  const temComJuros = escada.length > 0;
+  const listaComJuros = escada.map((o) => `${o.parcelas}x`).join(', ');
   const titulo = pixCobreTudo
     ? 'Pagamento integral via PIX'
-    : temSemJuros && tem12x
-      ? `Até ${resultado.parcelasMaximas}x sem juros ou 12x com juros`
+    : temSemJuros && temComJuros
+      ? `Até ${resultado.parcelasMaximas}x sem juros ou ${listaComJuros} com juros`
       : temSemJuros
         ? `Pagamento em até ${resultado.parcelasMaximas}x sem juros`
-        : 'Pagamento em 12x com juros';
+        : `Pagamento em ${listaComJuros} com juros`;
+  const detalheEscada = escada.map((o) => `${o.parcelas}x de ${formatCents(o.valorParcelaCents)}`).join(', ');
   const detalhe = pixCobreTudo
     ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} via PIX, sem custo adicional.`
     : temSemJuros
-      ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em até ${resultado.parcelasMaximas} parcelas sem pagar nada além do valor original${tem12x ? `, ou em 12x de ${formatCents(resultado.opcao12x!.valorParcelaCents)} com juros` : ''}.`
-      : `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em 12 parcelas de ${formatCents(resultado.opcao12x!.valorParcelaCents)} (total ${formatCents(resultado.opcao12x!.totalCents)}, com juros).`;
+      ? `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} em até ${resultado.parcelasMaximas} parcelas sem pagar nada além do valor original${temComJuros ? `, ou com juros em ${detalheEscada}` : ''}.`
+      : `O cliente quita a dívida de ${formatCents(resultado.dividaCents)} com juros em ${detalheEscada}.`;
   return (
     <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900 dark:bg-emerald-950/30">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -196,10 +200,10 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros,
 
   const camposPreenchidos = toCents(dividaInput) > 0 && toCents(aVistaInput) > 0;
   const erroVisivel = camposPreenchidos ? resultado.erro : undefined;
-  // Opções do cartão: as sem juros da faixa + a de 12x com juros (quando existe); a 12x sem juros (faixa 30%) não duplica
+  // Opções do cartão: as sem juros da faixa + a escada com juros (degraus acima da faixa; nunca repete uma parcela)
   const opcoesCartao = useMemo<OpcaoParcela[]>(
-    () => (resultado.opcao12x ? [...resultado.opcoes, resultado.opcao12x] : resultado.opcoes),
-    [resultado.opcoes, resultado.opcao12x],
+    () => [...resultado.opcoes, ...resultado.opcoesComJuros],
+    [resultado.opcoes, resultado.opcoesComJuros],
   );
   const opcaoSelecionada = opcoesCartao.find((o) => o.parcelas === parcelasSelecionadas) ?? null;
   const pixCobreTudo = resultado.valido && resultado.elegivel && resultado.cartaoCents === 0;
@@ -358,9 +362,9 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros,
                   Até {resultado.parcelasMaximas}x sem juros
                 </Badge>
               )}
-              {resultado.opcao12x && (
+              {resultado.opcoesComJuros.length > 0 && (
                 <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-100 whitespace-nowrap">
-                  12x com juros
+                  {resultado.opcoesComJuros.map((o) => `${o.parcelas}x`).join(', ')} com juros
                 </Badge>
               )}
             </div>
@@ -409,9 +413,16 @@ export function SemJurosSimulator({ compact = false, onSelect, onSelectComJuros,
                   O valor mínimo da parcela é de {formatCents(PARCELA_MINIMA_CENTS)}: acima de {resultado.opcoes.length}x ela ficaria abaixo disso.
                 </p>
               )}
-              {resultado.opcao12x && (
+              {resultado.opcoesComJuros.length > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  Em 12x o total do cartão é {formatCents(resultado.opcao12x.totalCents)}, já com os juros de {formatCents(resultado.opcao12x.jurosCents ?? 0)}.
+                  Com juros, o total do cartão é{' '}
+                  {resultado.opcoesComJuros.map((o, i) => (
+                    <span key={o.parcelas}>
+                      {i > 0 ? (i === resultado.opcoesComJuros.length - 1 ? ' e ' : ', ') : ''}
+                      {formatCents(o.totalCents)} em {o.parcelas}x (juros de {formatCents(o.jurosCents ?? 0)})
+                    </span>
+                  ))}
+                  .
                 </p>
               )}
             </>

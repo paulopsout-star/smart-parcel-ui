@@ -377,7 +377,7 @@ export default function PaymentDirect() {
             <AlertCircle className="h-4 w-4 text-emerald-600" />
             <AlertDescription>
               {simulation?.simulation?.conditions?.some((c) => c.comJuros)
-                ? <>Parcelamento <strong>sem juros</strong> nas parcelas indicadas; a opção de 12x tem juros, com o total informado ao lado.</>
+                ? <>Parcelamento <strong>sem juros</strong> nas parcelas indicadas; as opções marcadas "com juros" têm o total informado ao lado.</>
                 : <>Parcelamento <strong>sem juros</strong>: o valor total é o mesmo em qualquer quantidade de parcelas.</>}
             </AlertDescription>
           </Alert>

@@ -543,7 +543,7 @@ const PaymentMethodsSummary = ({ charge, isAdmin }: { charge: Charge; isAdmin: b
               {isAdmin && semJuros && (
                 <div className="flex justify-between text-emerald-700">
                   <span>Juros {cardSplit?.installments && cardSplit.installments > 1 ? `(${cardSplit.installments}x)` : ''}:</span>
-                  <span>{cardFee > 0 ? `+ ${formatCurrency(cardFee)} (12x com juros)` : 'R$ 0,00 (sem juros)'}</span>
+                  <span>{cardFee > 0 ? `+ ${formatCurrency(cardFee)} (${cardSplit?.installments ? `${cardSplit.installments}x ` : ''}com juros)` : 'R$ 0,00 (sem juros)'}</span>
                 </div>
               )}
               <div className="border-t border-blue-500/10 pt-1.5 mt-1.5">

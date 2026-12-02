@@ -22,6 +22,8 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.4
 export const SJ_MERCHANT_DEFAULT = "54329414000502";
 export const SJ_PARCELA_MINIMA_CENTS = 2000;
 export const SJ_MAX_PARCELAS = 12;
+/** Degraus que podem ter opção COM juros (escada da tabela sem juros): 3, 6, 9 e 12 parcelas. */
+export const SJ_PARCELAS_COM_JUROS: readonly number[] = [3, 6, 9, 12];
 const UPSTREAM_TIMEOUT_MS = 20_000;
 const USER_AGENT = "AutonegocieHub/quitaplus-sj";
 
@@ -206,7 +208,7 @@ export function sjCardAmount(charge: SjCharge): number {
 
 /**
  * Máximo de parcelas SEM juros da faixa (normalizado pelo gatilho); nunca acima de SJ_MAX_PARCELAS.
- * Pode ser 0 (desconto entre 10% e 20%: só existe a opção de 12x com juros).
+ * Pode ser 0 (desconto entre 10% e 20%: só existe a escada com juros).
  */
 export function sjMaxInstallments(charge: SjCharge): number {
   const sj = (charge.metadata?.sem_juros ?? {}) as Record<string, unknown>;
@@ -214,16 +216,54 @@ export function sjMaxInstallments(charge: SjCharge): number {
   return Number.isFinite(n) && n >= 0 ? Math.min(n, SJ_MAX_PARCELAS) : 0;
 }
 
+/** Degrau da escada com juros: parcelas, juros e valor autorizado no cartão (cartão + juros). */
+export interface SjOpcaoComJuros {
+  parcelas: number;
+  jurosCents: number;
+  cartaoCents: number;
+}
+
 /**
- * Opção de 12x COM juros (desconto < 30%): o cliente completa o que falta para 30% da dívida.
- * Gravada pelo gatilho em metadata.sem_juros.{juros_12x_cents, cartao_12x_cents}; ausente/0 = não existe.
+ * Escada COM juros da cobrança (degraus acima da faixa sem juros: 3x/6x/9x/12x): o cliente completa o que falta para o
+ * desconto mínimo do degrau. Gravada pelo gatilho em metadata.sem_juros.opcoes_com_juros = [{parcelas, juros_cents,
+ * cartao_cents}]; cobranças anteriores a 02/12/2026 só têm juros_12x_cents/cartao_12x_cents (vira o degrau de 12x).
+ * Só devolve degraus coerentes: parcelas ∈ {3,6,9,12} acima da faixa, juros > 0, cartão = cartão da cobrança + juros,
+ * parcela ≥ R$ 20,00. Ordem crescente, sem repetição.
  */
-export function sjJuros12x(charge: SjCharge): { jurosCents: number; cartao12xCents: number } | null {
+export function sjOpcoesComJuros(charge: SjCharge): SjOpcaoComJuros[] {
   const sj = (charge.metadata?.sem_juros ?? {}) as Record<string, unknown>;
-  const juros = Math.round(Number(sj.juros_12x_cents) || 0);
-  const cartao12x = Math.round(Number(sj.cartao_12x_cents) || 0);
-  if (juros <= 0 || cartao12x <= 0 || cartao12x !== sjCardAmount(charge) + juros) return null;
-  return { jurosCents: juros, cartao12xCents: cartao12x };
+  const cartao = sjCardAmount(charge);
+  const max = sjMaxInstallments(charge);
+  const brutas: unknown[] = Array.isArray(sj.opcoes_com_juros)
+    ? sj.opcoes_com_juros
+    : [{ parcelas: 12, juros_cents: sj.juros_12x_cents, cartao_cents: sj.cartao_12x_cents }];
+  const vistas = new Set<number>();
+  const opcoes: SjOpcaoComJuros[] = [];
+  for (const b of brutas) {
+    const o = (b ?? {}) as Record<string, unknown>;
+    const parcelas = Math.round(Number(o.parcelas) || 0);
+    const jurosCents = Math.round(Number(o.juros_cents) || 0);
+    const cartaoCents = Math.round(Number(o.cartao_cents) || 0);
+    if (!SJ_PARCELAS_COM_JUROS.includes(parcelas) || parcelas <= max || vistas.has(parcelas)) continue;
+    if (jurosCents <= 0 || cartaoCents !== cartao + jurosCents || Math.floor(cartaoCents / parcelas) < SJ_PARCELA_MINIMA_CENTS) continue;
+    vistas.add(parcelas);
+    opcoes.push({ parcelas, jurosCents, cartaoCents });
+  }
+  return opcoes.sort((a, b) => a.parcelas - b.parcelas);
+}
+
+/** Degrau de 12x da escada (compatibilidade com quem só conhecia a 12x com juros); null se não existe. */
+export function sjJuros12x(charge: SjCharge): { jurosCents: number; cartao12xCents: number } | null {
+  const o = sjOpcoesComJuros(charge).find((x) => x.parcelas === SJ_MAX_PARCELAS);
+  return o ? { jurosCents: o.jurosCents, cartao12xCents: o.cartaoCents } : null;
+}
+
+/** Texto curto das opções da cobrança para mensagens ao pagador: "até 3x sem juros ou 6x, 9x, 12x com juros". */
+export function sjDescreverOpcoes(maxParcelas: number, opcoes: SjOpcaoComJuros[]): string {
+  return [
+    maxParcelas >= 1 ? `até ${maxParcelas}x sem juros` : null,
+    opcoes.length ? `${opcoes.map((o) => `${o.parcelas}x`).join(", ")} com juros` : null,
+  ].filter(Boolean).join(" ou ");
 }
 
 export interface Condition {
@@ -231,7 +271,7 @@ export interface Condition {
   installmentAmount: number;
   totalAmount: number;
   paymentMethod?: string;
-  /** true só na condição de 12x com juros (total = cartão + juros). */
+  /** true nas condições da escada com juros (total = cartão + juros). */
   comJuros?: boolean;
   jurosCents?: number;
   [k: string]: unknown;
@@ -253,17 +293,18 @@ export function filtrarCondicoes(raw: unknown, cartaoCents: number, maxParcelas:
 }
 
 /**
- * Condições da cobrança sem juros: as parcelas SEM juros da faixa (simulação pelo valor do cartão) mais, quando
- * existe, a de 12x COM juros (simulação pelo cartão + juros; o Quita+ não pode acrescentar nada sobre esse valor,
- * porque os juros já estão embutidos). Devolve `indisponivel` quando o Quita+ cobra acréscimo para o lojista sem
- * juros ou quando não sobra condição nenhuma.
+ * Condições da cobrança sem juros: as parcelas SEM juros da faixa (simulação pelo valor do cartão) mais, para cada
+ * degrau da escada COM juros, a condição daquele degrau (simulação pelo cartão + juros do degrau; o Quita+ não pode
+ * acrescentar nada sobre esse valor, porque os juros já estão embutidos). As simulações da escada rodam em paralelo.
+ * Devolve `indisponivel` quando o Quita+ cobra acréscimo para o lojista sem juros ou quando não sobra condição nenhuma.
  */
 export async function sjCondicoes(ctx: SjCtx, token: string, charge: SjCharge): Promise<
-  | { ok: true; conditions: Condition[]; cartaoCents: number; maxParcelas: number; juros12x: { jurosCents: number; cartao12xCents: number } | null }
+  | { ok: true; conditions: Condition[]; cartaoCents: number; maxParcelas: number; juros12x: { jurosCents: number; cartao12xCents: number } | null; opcoesComJuros: SjOpcaoComJuros[] }
   | { ok: false; code: "upstream" | "sem_juros_indisponivel"; status?: number; body?: string; detalhe?: unknown }
 > {
   const cartaoCents = sjCardAmount(charge);
   const maxParcelas = sjMaxInstallments(charge);
+  const opcoesComJuros = sjOpcoesComJuros(charge);
   const juros12x = sjJuros12x(charge);
 
   let conditions: Condition[] = [];
@@ -275,20 +316,24 @@ export async function sjCondicoes(ctx: SjCtx, token: string, charge: SjCharge): 
     conditions = f.conditions;
   }
 
-  if (juros12x) {
-    const sim12 = await sjSimulate(ctx, token, juros12x.cartao12xCents);
-    if (!sim12.ok) return { ok: false, code: "upstream", status: sim12.status, body: sim12.body };
-    const f12 = filtrarCondicoes(sim12.conditions, juros12x.cartao12xCents, SJ_MAX_PARCELAS);
-    const c12 = f12.conditions.find((c) => c.installments === SJ_MAX_PARCELAS);
-    if (!c12 || c12.totalAmount !== juros12x.cartao12xCents) {
-      return { ok: false, code: "sem_juros_indisponivel", detalhe: { cartao12xCents: juros12x.cartao12xCents, c12 } };
+  if (opcoesComJuros.length) {
+    const sims = await Promise.all(opcoesComJuros.map((o) => sjSimulate(ctx, token, o.cartaoCents)));
+    for (let i = 0; i < opcoesComJuros.length; i++) {
+      const o = opcoesComJuros[i];
+      const sim = sims[i];
+      if (!sim.ok) return { ok: false, code: "upstream", status: sim.status, body: sim.body };
+      const f = filtrarCondicoes(sim.conditions, o.cartaoCents, SJ_MAX_PARCELAS);
+      const c = f.conditions.find((x) => x.installments === o.parcelas);
+      if (!c || c.totalAmount !== o.cartaoCents) {
+        return { ok: false, code: "sem_juros_indisponivel", detalhe: { parcelas: o.parcelas, cartaoComJurosCents: o.cartaoCents, condicao: c } };
+      }
+      conditions = [...conditions.filter((x) => x.installments !== o.parcelas), { ...c, comJuros: true, jurosCents: o.jurosCents }];
     }
-    conditions = [...conditions.filter((c) => c.installments !== SJ_MAX_PARCELAS), { ...c12, comJuros: true, jurosCents: juros12x.jurosCents }];
   }
 
-  if (conditions.length === 0) return { ok: false, code: "sem_juros_indisponivel", detalhe: { cartaoCents, maxParcelas, juros12x } };
+  if (conditions.length === 0) return { ok: false, code: "sem_juros_indisponivel", detalhe: { cartaoCents, maxParcelas, opcoesComJuros } };
   conditions.sort((a, b) => a.installments - b.installments);
-  return { ok: true, conditions, cartaoCents, maxParcelas, juros12x };
+  return { ok: true, conditions, cartaoCents, maxParcelas, juros12x, opcoesComJuros };
 }
 
 /** Simulação no Quita+ para o lojista sem juros. */
