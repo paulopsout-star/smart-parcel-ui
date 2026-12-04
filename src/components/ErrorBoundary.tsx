@@ -45,6 +45,10 @@ export class ErrorBoundary extends Component<Props, State> {
     this.setState({ hasError: false, error: undefined });
   };
 
+  handleReload = () => {
+    window.location.reload();
+  };
+
   render() {
     if (this.state.hasError) {
       if (this.props.fallback) {
@@ -52,14 +56,22 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="container mx-auto p-6">
+        <div className="container mx-auto max-w-lg p-6">
           <Alert variant="destructive">
             <AlertTriangle className="h-4 w-4" />
-            <AlertDescription className="flex items-center justify-between">
-              <span>Ops! Algo deu errado. Tente novamente.</span>
-              <Button variant="outline" size="sm" onClick={this.handleRetry}>
-                Tentar Novamente
-              </Button>
+            <AlertDescription className="space-y-3">
+              <p>Ops! Algo deu errado ao exibir esta página. Recarregue para continuar; o que você já fez não foi perdido.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="default" size="sm" onClick={this.handleReload}>
+                  Recarregar a página
+                </Button>
+                <Button variant="outline" size="sm" onClick={this.handleRetry}>
+                  Tentar novamente
+                </Button>
+              </div>
+              {this.state.error?.message && (
+                <p className="text-xs opacity-80 break-words">Detalhe técnico: {this.state.error.message}</p>
+              )}
             </AlertDescription>
           </Alert>
         </div>

@@ -55,6 +55,8 @@ const App = () => {
           <Toaster />
           <Sonner />
           <BrowserRouter>
+            {/* Qualquer erro de renderização em qualquer página cai aqui, em vez de deixar a tela em branco */}
+            <ErrorBoundary>
             <Routes>
                 <Route path="/" element={<Index />} />
                 {/* Transição: nova landing Combinaí em rota secundária, sem links no app. Na troca, "/" passa a renderizar LandingCombinai. */}
@@ -97,6 +99,7 @@ const App = () => {
                 
                 <Route path="*" element={<NotFound />} />
               </Routes>
+            </ErrorBoundary>
           </BrowserRouter>
         </TooltipProvider>
       </AuthProvider>

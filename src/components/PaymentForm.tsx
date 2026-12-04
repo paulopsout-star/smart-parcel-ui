@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { CreditCard, User, Mail, Phone, Calendar, Lock, ShieldCheck, Users } from "lucide-react";
+import { CreditCard, User, Mail, Phone, Calendar, Lock, ShieldCheck, Users, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { CARD_HOLDER_RELATIONSHIPS } from "@/types/payment";
@@ -489,19 +488,23 @@ export function PaymentForm({
             <Label htmlFor="relationship" className="text-xs font-medium">
               Qual seu vínculo com o portador do cartão?
             </Label>
-            <Select value={formData.relationship} onValueChange={(v) => handleRelationshipChange(v as CardHolderRelationship)}>
-              <SelectTrigger id="relationship" className={fieldClass('relationship')}>
-                <span className="flex items-center gap-2">
-                  <Users className="h-4 w-4 text-muted-foreground" />
-                  <SelectValue placeholder="Selecione" />
-                </span>
-              </SelectTrigger>
-              <SelectContent>
+            {/* select nativo de propósito: no celular usa o seletor do sistema e não depende de portal/eventos de ponteiro
+                (um cliente em Chrome Android ficou com a tela em branco ao escolher o vínculo no Select do Radix, 04/12/2026) */}
+            <div className="relative">
+              <Users className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <select
+                id="relationship"
+                value={formData.relationship}
+                onChange={(e) => handleRelationshipChange(e.target.value as CardHolderRelationship)}
+                className={`flex w-full appearance-none border border-input bg-background pl-9 pr-9 py-2 ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 ${formData.relationship ? 'text-foreground' : 'text-muted-foreground'} ${fieldClass('relationship')}`}
+              >
+                <option value="" disabled>Selecione</option>
                 {CARD_HOLDER_RELATIONSHIPS.map((r) => (
-                  <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                  <option key={r.value} value={r.value}>{r.label}</option>
                 ))}
-              </SelectContent>
-            </Select>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 opacity-50" />
+            </div>
             {errors.relationship && (
               <p className="text-xs text-destructive">{errors.relationship}</p>
             )}
