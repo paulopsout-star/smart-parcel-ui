@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle } from 'lucide-react';
 import { toast } from '@/components/ui/use-toast';
+import { reportClientError } from '@/lib/client-errors';
 
 interface Props {
   children: ReactNode;
@@ -32,6 +33,7 @@ export class ErrorBoundary extends Component<Props, State> {
       componentStack: errorInfo.componentStack,
       timestamp: new Date().toISOString()
     });
+    reportClientError(error, 'boundary', { componentStack: errorInfo.componentStack ?? undefined });
 
     // Show user-friendly toast
     toast({
